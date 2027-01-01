@@ -1,6 +1,7 @@
 import type { CommandId, TriggerId, TriggerOccurrenceId, TriggerRevisionId } from "@opensteer/core";
 import { sql } from "kysely";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import { AutomationFailureStore } from "./automation-failure-store.js";
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { OpensteerStore } from "./store.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -101,6 +102,273 @@ async function waitForLockOn(f: StoreFixture, tableName: string) {
 }
 
 describeStore("Moved one-time reminders", (it) => {
+  it("runs the saved one-time script when a repeating run was queued at conversion", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("repeat-to-once");
+    const { trigger, revision } = await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: fixture.threadId,
+      createdBy: fixture.userId,
+      idempotencyKey: "repeat-to-once",
+      name: "Last check",
+      script: { interpreter: null, text: "console.log('check')" },
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "* * * * *", timezone: "UTC" },
+      },
+    });
+    const first = (await f.triggers.claimDueSchedules(new Date(trigger.nextFireAt!)))
+      .occurrences[0]!;
+    const at = new Date(Date.now() + 120_000);
+    const finalScript = { interpreter: null, text: "console.log('final')" };
+    const changed = await f.triggers.update({
+      actorThreadId: null,
+      triggerId: trigger.id,
+      ownerId: fixture.userId,
+      expectedRevisionId: revision.id,
+      name: "Final check",
+      script: finalScript,
+      source: { kind: "schedule", schedule: { kind: "at", at: at.toISOString() } },
+    });
+    expect(changed.trigger.nextFireAt).toBe(at.toISOString());
+    await f.triggers.claimDueSchedules(at);
+    const queued = await f.store.claimNextCommand(fixture.environmentId, "wake");
+    const { occurrence, script } = await f.triggers.loadDispatchContext(queued!.command.id);
+    expect(script).toEqual(finalScript);
+    expect(occurrence.revisionId).toBe(changed.revision.id);
+    await runClaimedOccurrence(f, fixture, occurrence.commandId, occurrence.id, "wake");
+    expect(await f.store.claimNextCommand(fixture.environmentId, "again")).toBeNull();
+    const ended = await f.triggers.getForOwner(trigger.id, fixture.userId, 10);
+    expect(ended?.occurrences.find((run) => run.id === first.id)?.status).toBe("canceled");
+    expect(ended?.trigger.status).toBe("archived");
+  });
+
+  for (const handoff of [true, false]) {
+    it(`refuses a move back to an elapsed time after restart (handoff ${handoff})`, async ({
+      storeFixture: f,
+    }) => {
+      const fixture = await f.createRunFixture("back-elapsed");
+      const first = new Date(Date.now() + (handoff ? -1_000 : 60_000));
+      const later = new Date(Date.now() + 120_000);
+      const { trigger, revision } = await createReminder(f, fixture, "back-elapsed", first);
+      if (handoff) {
+        const old = (await f.triggers.claimDueSchedules(first)).occurrences[0]!;
+        await f.store.claimCommand(old.commandId, "initial");
+        await f.triggers.startExecution({
+          runnerId: fixture.runnerId,
+          runnerBootId: "start",
+          commandId: old.commandId,
+        });
+      }
+      const moved = await moveReminder(f, fixture, trigger.id, revision.id, later);
+      expect(moved.trigger.nextFireAt).toBe(later.toISOString());
+      await f.store.recoverCommandsAfterHostRestart();
+      await f.triggers.attachRunnerFirings({
+        runnerId: fixture.runnerId,
+        runnerBootId: "restart",
+        dispatchingOccurrenceIds: [],
+        firings: [],
+      });
+      const hold = pauseAfterLock(
+        f.database,
+        (node) => node.includes('"name":"triggers"') && node.includes("ForNoKeyUpdate"),
+      );
+      const save = moveReminder(
+        f,
+        fixture,
+        trigger.id,
+        moved.revision.id,
+        first,
+        new TriggerStore(hold.database),
+      );
+      try {
+        await hold.reached;
+        // In the no-handoff case the time was valid on submission but passes while saving.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(first.getTime() + 1_000);
+        hold.release();
+        await expect(save).rejects.toMatchObject({
+          code: "bad_request",
+          reason: "reminder-time-passed",
+          message: "That time has passed. Choose a later time.",
+        });
+      } finally {
+        hold.release();
+        vi.useRealTimers();
+      }
+      const saved = await f.triggers.getForOwner(trigger.id, fixture.userId, 1);
+      expect(saved?.revision.id).toBe(moved.revision.id);
+      expect(saved?.trigger.nextFireAt).toBe(later.toISOString());
+      await f.triggers.claimDueSchedules(later);
+      const detail = await f.triggers.getForOwner(trigger.id, fixture.userId, 10);
+      expect(detail?.trigger).toMatchObject({ status: "active", nextFireAt: null });
+      expect(detail?.occurrences.filter((r) => r.status !== "canceled")).toMatchObject([
+        { status: "pending", revisionId: moved.revision.id },
+      ]);
+    });
+  }
+
+  it("keeps exactly one run through accepted and refused changes to an active reminder", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("one-plan");
+    const due = new Date(Date.now() - 1_000);
+    const past = new Date(due.getTime() - 1_000);
+    const later = new Date(Date.now() + 60_000);
+    const { trigger, revision } = await createReminder(f, fixture, "one-plan", due);
+    const expectPlan = async (at: Date, revisionId: TriggerRevisionId) => {
+      const detail = (await f.triggers.getForOwner(trigger.id, fixture.userId, 10))!;
+      expect(detail.trigger.status).toBe("active");
+      expect(detail.revision.id).toBe(revisionId);
+      const times = detail.occurrences.flatMap(({ status, event }) =>
+        (status === "pending" || status === "running") && event.source.kind === "schedule"
+          ? [event.source.scheduledFor]
+          : [],
+      );
+      if (detail.trigger.nextFireAt) times.push(detail.trigger.nextFireAt);
+      expect(times).toEqual([at.toISOString()]);
+    };
+
+    // An edit carrying the original time must preserve a tick Home has yet to claim.
+    const same = await moveReminder(f, fixture, trigger.id, revision.id, due);
+    await expectPlan(due, same.revision.id);
+    await f.triggers.claimDueSchedules();
+    await expect(
+      moveReminder(f, fixture, trigger.id, same.revision.id, past),
+    ).rejects.toMatchObject({ reason: "reminder-time-passed" });
+    await expectPlan(due, same.revision.id);
+
+    const moved = await moveReminder(f, fixture, trigger.id, same.revision.id, later);
+    await expectPlan(later, moved.revision.id);
+    const [queued] = (await f.triggers.claimDueSchedules(later)).occurrences;
+    await f.store.claimCommand(queued!.commandId, "starting");
+    await f.triggers.startExecution({
+      commandId: queued!.commandId,
+      runnerId: fixture.runnerId,
+      runnerBootId: "starting",
+    });
+    await expect(
+      moveReminder(f, fixture, trigger.id, moved.revision.id, due),
+    ).rejects.toMatchObject({ reason: "reminder-time-passed" });
+    await expectPlan(later, moved.revision.id);
+    const unchanged = await moveReminder(f, fixture, trigger.id, moved.revision.id, later);
+    await expectPlan(later, unchanged.revision.id);
+  });
+
+  it("runs only the moved time after the first handoff was refused", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("refused");
+    const first = new Date(Date.now() - 1_000);
+    const later = new Date(Date.now() + 60_000);
+    const { trigger, revision } = await createReminder(f, fixture, "refused", first);
+    const old = (await f.triggers.claimDueSchedules(first)).occurrences[0]!;
+    await f.store.claimCommand(old.commandId, "before");
+    await f.triggers.startExecution({
+      commandId: old.commandId,
+      runnerBootId: "before",
+      runnerId: fixture.runnerId,
+    });
+    // The reminder moves while Home is preparing the command, before it sends anything.
+    const moved = await moveReminder(f, fixture, trigger.id, revision.id, later);
+    const scheduled = (await f.triggers.claimDueSchedules(later)).occurrences[0]!;
+    expect(scheduled.revisionId).toBe(moved.revision.id);
+    await f.store.retryCommand(old.commandId, new Error("offline"), { provenNotStarted: true });
+    const ran = [];
+    for (const boot of ["wake", "again"]) {
+      const claim = await f.store.claimNextCommand(fixture.environmentId, boot);
+      if (!claim) break;
+      const run = [old, scheduled].find((r) => r.commandId === claim.command.id)!;
+      const result = await runClaimedOccurrence(f, fixture, run.commandId, run.id, boot);
+      expect(result?.status).toBe("succeeded");
+      ran.push(run.event.source);
+    }
+    expect(ran).toEqual([scheduled.event.source]);
+  });
+
+  it("does not tell the task a moved reminder will never run again on its own", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("moved-notice");
+    const first = new Date(Date.now() - 1_000);
+    const later = new Date(Date.now() + 60_000);
+    const { trigger, revision } = await createReminder(f, fixture, "moved-notice", first);
+    const old = (await f.triggers.claimDueSchedules(first)).occurrences[0]!;
+    const runner = { runnerId: fixture.runnerId, runnerBootId: "boot" };
+    await f.store.claimCommand(old.commandId, "before");
+    await f.triggers.startExecution({ ...runner, commandId: old.commandId });
+    await f.store.markCommandFrameSent(old.commandId);
+    await moveReminder(f, fixture, trigger.id, revision.id, later);
+    const attached = await f.triggers.attachRunnerFirings({
+      ...runner,
+      dispatchingOccurrenceIds: [],
+      firings: [],
+    });
+    expect(attached.settledUnknownCount).toBe(1);
+    const history = await f.triggers.getForOwner(trigger.id, fixture.userId, 1);
+    expect(history?.occurrences[0]).toMatchObject({ id: old.id, status: "unknown" });
+    const notices = await new AutomationFailureStore(f.database).listDue();
+    const due = await f.triggers.claimDueSchedules(later);
+    expect(due.occurrences).toHaveLength(1);
+    // This reason tells the task it was the only scheduled run and suggests Run now.
+    expect(notices).not.toContainEqual(
+      expect.objectContaining({
+        triggerId: trigger.id,
+        reason: "outcome-unknown",
+      }),
+    );
+  });
+
+  it("keeps a moved reminder live when an older success arrives during its run", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("later-proof");
+    const first = new Date(Date.now() - 1_000);
+    const later = new Date(Date.now() + 60_000);
+    const { trigger, revision } = await createReminder(f, fixture, "later-proof", first);
+    const old = (await f.triggers.claimDueSchedules(first)).occurrences[0]!;
+    const runner = { runnerId: fixture.runnerId, runnerBootId: "boot" };
+    await f.store.claimCommand(old.commandId, "before");
+    const earlier = await f.triggers.startExecution({ ...runner, commandId: old.commandId });
+    await f.store.markCommandFrameSent(old.commandId);
+    await moveReminder(f, fixture, trigger.id, revision.id, later);
+    const attached = await f.triggers.attachRunnerFirings({
+      ...runner,
+      dispatchingOccurrenceIds: [],
+      firings: [],
+    });
+    expect(attached.settledUnknownCount).toBe(1);
+    const next = (await f.triggers.claimDueSchedules(later)).occurrences[0]!;
+    await f.store.claimCommand(next.commandId, "after");
+    const current = await f.triggers.startExecution({ ...runner, commandId: next.commandId });
+    await f.store.markCommandFrameSent(next.commandId);
+    const scope = {
+      ...runner,
+      occurrenceId: next.id,
+      executionGeneration: current.executionGeneration,
+    };
+    expect(await f.triggers.activeFiringCapabilityScope(scope)).not.toBeNull();
+    await f.triggers.completeExecution({
+      ...runner,
+      executionGeneration: earlier.executionGeneration,
+      output: {
+        completedAt: new Date().toISOString(),
+        error: null,
+        exitCode: 0,
+        occurrenceId: old.id,
+        result: null,
+        status: "succeeded",
+        stderr: "",
+        stdout: "",
+      },
+    });
+    const detail = await f.triggers.getForOwner(trigger.id, fixture.userId, 10);
+    expect(detail?.occurrences.find((run) => run.id === next.id)?.status).toBe("running");
+    expect.soft(detail?.trigger.status).toBe("active");
+    expect(await f.triggers.activeFiringCapabilityScope(scope)).not.toBeNull();
+  });
+
   it("drops a waiting scheduled run on move so a waking computer runs it once tomorrow", async ({
     storeFixture: f,
   }) => {
@@ -201,6 +469,12 @@ describeStore("Moved one-time reminders", (it) => {
     expect(commandRow.status).toBe("dispatched");
     expect(commandRow.frameSentAt).not.toBeNull();
 
+    // The new time arrives before the first run reports back.
+    const dueAgain = await f.triggers.claimDueSchedules(tomorrow);
+    expect(dueAgain.occurrences).toHaveLength(1);
+    const waiting = dueAgain.occurrences[0]!;
+    expect(await f.store.claimNextCommand(fixture.environmentId, "still-running")).toBeNull();
+
     const completed = await f.triggers.completeExecution({
       executionGeneration: started.executionGeneration,
       output: {
@@ -217,6 +491,37 @@ describeStore("Moved one-time reminders", (it) => {
       runnerId: fixture.runnerId,
     });
     expect(completed?.status).toBe("succeeded");
+    const reminder = await f.triggers.getForOwner(created.trigger.id, fixture.userId, 10);
+    expect(reminder?.trigger.status).toBe("active");
+    const next = await f.store.claimNextCommand(fixture.environmentId, "after-first");
+    expect(next?.command.id).toBe(waiting.commandId);
+    await runClaimedOccurrence(f, fixture, waiting.commandId, waiting.id, "after-first");
+    const finished = await f.triggers.getForOwner(created.trigger.id, fixture.userId, 10);
+    expect(finished?.trigger.status).toBe("archived");
+  });
+
+  it("keeps the scheduled reminder when an earlier manual run finishes after it came due", async ({
+    storeFixture: f,
+  }) => {
+    const fixture = await f.createRunFixture("manual-before-due");
+    const at = new Date(Date.now() + 60_000);
+    const created = await createReminder(f, fixture, "manual-before-due", at);
+    const manual = await f.triggers.enqueueManual({
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      triggerId: created.trigger.id,
+    });
+    const due = await f.triggers.claimDueSchedules(at);
+    expect(due.occurrences).toHaveLength(1);
+    const first = await f.store.claimNextCommand(fixture.environmentId, "first");
+    expect(first?.command.id).toBe(manual.commandId);
+    await runClaimedOccurrence(f, fixture, manual.commandId, manual.id, "first");
+    const reminder = await f.triggers.getForOwner(created.trigger.id, fixture.userId, 10);
+    expect(reminder?.trigger.status).toBe("active");
+    const next = await f.store.claimNextCommand(fixture.environmentId, "scheduled");
+    const scheduled = due.occurrences[0]!;
+    expect(next?.command.id).toBe(scheduled.commandId);
+    await runClaimedOccurrence(f, fixture, scheduled.commandId, scheduled.id, "scheduled");
   });
 
   it("keeps a waiting Run now when the reminder is moved", async ({ storeFixture: f }) => {

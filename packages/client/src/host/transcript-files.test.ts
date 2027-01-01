@@ -401,3 +401,24 @@ it("shows only this task's earlier text while reopening, and forgets a missing f
   controller.reset();
   expect(controller.cachedText(task, source)).toBeUndefined();
 });
+
+it.each([2, 6])("does not save a three-byte answer as a %i-byte file", async (sizeBytes) => {
+  const { controller, readFile } = setup();
+  const resource = { kind: "home", key: "report", revision: "1" } as const;
+  const result = await controller.whole(null, { resource, sizeBytes }, vi.fn());
+  expect(result.status).toBe("failed");
+  // An un-ranged request always starts at byte zero. Repeating it would duplicate the prefix.
+  expect(readFile).toHaveBeenCalledOnce();
+});
+
+it("downloads an empty file exactly once", async () => {
+  const { controller, readFile } = setup();
+  readFile.mockResolvedValue({
+    bytes: new Uint8Array(),
+    metadata: { ...pieceMetadata, sizeBytes: 0 },
+  });
+  const resource = { kind: "home", key: "empty", revision: "1" } as const;
+  const result = await controller.whole(null, { resource, sizeBytes: 0 }, vi.fn());
+  expect(result).toMatchObject({ status: "ok", bytes: { size: 0 } });
+  expect(readFile).toHaveBeenCalledOnce();
+});

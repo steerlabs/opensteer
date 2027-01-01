@@ -5,7 +5,11 @@ import type { AnswerRevision, ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentAccessNotice, AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
-import type { GivenByCompany, PluginEngineStateView } from "@opensteer/protocol";
+import type {
+  GivenByCompany,
+  HostBootstrapHarness,
+  PluginEngineStateView,
+} from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
 import type {
@@ -157,10 +161,12 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  guestComputer?: true | undefined;
   /** Makers whose plan nobody can newly sign in to there now (`SetupPlan.id`). */
   aiPlansOff?: readonly string[] | undefined;
   ownKeyOnly?: true | undefined;
   workspaceReturn?: WorkspaceReturn | undefined;
+  trafficRestUntil?: string | null | undefined;
   /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew?: true | undefined;
 
@@ -231,6 +237,7 @@ export interface HarnessSummary {
   reportedSignedOut?: boolean | undefined;
   /** The address it was signed in with on the computer it came from. */
   wasSignedInAs?: string | undefined;
+  includedAi?: HostBootstrapHarness["includedAi"];
   company?: GivenByCompany | undefined;
   /** Why the Home lets nothing run on it, whatever its state: signing in would change nothing. */
   refused?: string | undefined;
@@ -1308,6 +1315,8 @@ export interface WaitingMessageEditor {
   /** The full body at `revision`, read under this lease: what a locked draft opens from. */
   read(revision: number): Promise<readonly ContentPart[]>;
   save(content: readonly ContentPart[], expectedRevision: number): Promise<MessageEdit>;
+  /** Let the queue move while keeping an unanswered save available for replay. */
+  releaseLease(): Promise<void>;
   cancel(): Promise<void>;
 }
 
@@ -1483,6 +1492,8 @@ export interface HostClient extends TabsClient {
    * Returns the release; holds are counted.
    */
   observeThread(threadId: string): () => void;
+  /** Reads only a listed transcript on an existing connection, without visiting the task. */
+  prefetchThread?(threadId: string): void;
   /** Starts a local checkpoint read for a likely navigation without observing the Thread. */
   warmThreadCheckpoint?(threadId: string): void;
   watchNode(threadId: string, nodeId: string): import("./node-detail.js").NodeDetailSubscription;

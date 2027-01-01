@@ -4,6 +4,8 @@ umask 077
 home_dir=${OPENSTEER_HOME_DIR:-/etc/opensteer-home}
 unset release_env volume_env stage_project compose_adopt
 services=(host gateway runner browser-runtime browser-egress channel-runtime)
+# Backup and release helpers run outside Compose. Keep the same log limits as compose.yaml.
+docker_log_options=(--log-driver json-file --log-opt max-size=20m --log-opt max-file=3)
 default_home_dir=/etc/opensteer-home
 # A Home keeps each release whole in its own directory, releases/<id>: these files (the installer
 # bundles exactly these, beside its version), the release's image selector (images.env), its
@@ -696,7 +698,8 @@ check_release_stamps() {
   # Only the images this Home runs: a Cloud Computer never runs the two browser ones.
   for service in $(running_services); do
     image=$(jq -er --arg service "$service" '.services[$service].image' <<< "$config") || return
-    actual=$(docker run --rm --network none --user 0:0 --entrypoint cat "$image" /usr/local/share/opensteer/release.json |
+    actual=$(docker run --rm "${docker_log_options[@]}" --network none --user 0:0 \
+      --entrypoint cat "$image" /usr/local/share/opensteer/release.json |
       jq -er '.version') || fail "Could not read the $service release stamp."
     if [[ $actual != "$version" ]]; then
       # A successful read of another version is a release fault. A failed
@@ -722,7 +725,8 @@ install_sandbox_policies() {
     esac
     image=$(compose config --format json | jq -er --arg service "$service" '.services[$service].image') || return
     tmp=$(mktemp "$destination/$policy.XXXXXX") || return
-    docker run --rm --network none --entrypoint cat "$image" "/usr/local/share/opensteer/$policy" > "$tmp" &&
+    docker run --rm "${docker_log_options[@]}" --network none \
+      --entrypoint cat "$image" "/usr/local/share/opensteer/$policy" > "$tmp" &&
       mv -f -- "$tmp" "$destination/$policy" || { rm -f -- "$tmp"; return 1; }
   done
 }
@@ -1229,18 +1233,29 @@ plan_inventory() {
   sync -- "$release_dir/images.ids"
 }
 
-# Measured image footprint in MiB, unpacked plus compressed.
-release_image_mib() { if [[ -f "$home_dir/managed" ]]; then echo 4600; else echo 9900; fi; }
+# MiB for compressed and unpacked images when no layers are shared. On 29 December 2026
+# a Cloud Computer with its own browser used 5304 MiB, including 3727 for Browser Runtime.
+release_image_mib() {
+  if runs_own_browser; then echo 6000
+  elif [[ -f "$home_dir/managed" ]]; then echo 4600
+  else echo 9900
+  fi
+}
+
+room_on_docker_disk() {
+  local need=$1 root free
+  root=$(docker info --format '{{.DockerRootDir}}') && [[ $root == /* ]] &&
+    free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') && [[ $free =~ ^[0-9]+$ ]] ||
+    { echo "Docker's free disk could not be read." >&2; return 1; }
+  ((free >= need)) || { echo "Docker's disk has $free MiB free. This step needs $need MiB." >&2; return 1; }
+}
 
 # room_for_release [images]: room for one more release before anything of it is fetched: its images
 # where Docker keeps them (with `images`), and the database's dump beside the Home.
 room_for_release() {
-  local root database space used free state need=256
+  local database space used free state need=256
   if [[ ${1:-} == images ]]; then
-    root=$(docker info --format '{{.DockerRootDir}}') && free=$(df -Pm -- "$root" | awk 'NR == 2 { print $4 }') &&
-      [[ $free =~ ^[0-9]+$ ]] || { echo "Docker's free disk could not be read." >&2; return 1; }
-    ((free >= $(release_image_mib))) ||
-      { echo "Docker's disk has $free MiB free; a release's images take about $(release_image_mib)." >&2; return 1; }
+    room_on_docker_disk "$(release_image_mib)" || return 1
   fi
   # The database's size, measured while it runs and kept for when it does not.
   state=$(pod_state) || return
@@ -1313,12 +1328,15 @@ own_release() {
 # prepare_release (release-prepare): this release readied while another runs: every image its own
 # Compose files name obtained and here, its sandbox policies read from them, its units checked.
 prepare_release() {
-  local answer
+  local answer staged=false
   [[ $(compose_project) == "$(pod_project)" ]] || fail "The release's Compose project is not this Home's."
+  # An older updater may have allowed too little for this recipe. A recipe-only
+  # update or a second, stopped attempt can already have every image here.
+  if images_present 2>/dev/null; then staged=true; fi
   if [[ -f "$home_dir/managed" ]]; then
     # shellcheck source=deploy/home/update-trial.sh
     source "$release_dir/update-trial.sh"
-    prepare_migration before-pull || return
+    prepare_migration before-pull "$staged" || return
   fi
   # A managed Home follows what its account gives now, which this release's containers read when
   # its gate starts them (a Home whose running code predates that learns it here).
@@ -1334,6 +1352,7 @@ prepare_release() {
     ! grep -q "^OPENSTEER_HOME_PORTAL_ORIGIN='https://" "$home_dir/config.env"; then
     fail "The Opensteer account's portal is not known here yet."
   fi
+  if ! $staged; then room_on_docker_disk "$(release_image_mib)" || return 1; fi
   plan_inventory "$(uses_local_images)" || fail "The release's images could not be recorded."
   fetch_release_images "$release_dir/images.env" "$(uses_local_images)" || fail "The release's images could not be obtained."
   if [[ -f "$home_dir/managed" ]]; then
@@ -1342,7 +1361,9 @@ prepare_release() {
   pin_release || fail "The release's images are not all on this machine."
   install_sandbox_policies || fail "The release's sandbox policies could not be read."
   check_units || fail "The release's units are incomplete."
-  if [[ -f "$home_dir/managed" ]]; then prepare_migration; fi
+  if [[ -f "$home_dir/managed" ]]; then prepare_migration || return; fi
+  # Older updaters can stop the Home without another check of Docker's disk.
+  room_on_docker_disk 512
 }
 
 trial_release() {
@@ -1385,7 +1406,8 @@ check_units() {
 same_migrations() {
   local image wanted applied
   image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$1/images.env") && [[ -n $image ]] &&
-    wanted=$(docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    wanted=$(docker run --rm "${docker_log_options[@]}" --pull never --network none \
+      --read-only --cap-drop ALL --security-opt no-new-privileges \
       --entrypoint node "$image" dist/deployment-transfer.js migration-names) && [[ -n $wanted ]] &&
     applied=$(postgres_tool psql -XAtc 'select name from public.kysely_migration order by name collate "C"') &&
     [[ $wanted == "$applied" ]]

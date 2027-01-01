@@ -187,8 +187,9 @@ it("remembers only guest status for this Home and computer, never a grant", asyn
   expect(
     (await loadHomeAiPolicy(main, { ...place, deploymentId: createId("deployment") })).pending(),
   ).toBe(true);
-  await again.beforeLease(undefined);
+  const prepared = await again.beforeLease(undefined);
   again.receive(undefined);
+  await prepared.onRecorded?.();
   const personal = await open();
   expect(personal.pending()).toBe(false);
   expect(personal.policyFor(main)).toBeUndefined();

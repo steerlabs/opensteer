@@ -11,7 +11,11 @@ export function restoreFocus(
 ): void {
   requestAnimationFrame(() => {
     const now = document.activeElement;
-    if (now !== document.body && acts(now)) return;
-    (acts(pressed) && pressed !== document.body ? pressed : fallback())?.focus();
+    // A dialog can hold focus while a removed button is replaced. Restore within that
+    // dialog, never behind it or over a control the person has already moved to.
+    const held = now !== document.body && acts(now) ? now : null;
+    if (held && !held.matches('[role="dialog"]')) return;
+    const target = acts(pressed) && pressed !== document.body ? pressed : fallback();
+    if (target && (!held || held.contains(target))) target.focus();
   });
 }

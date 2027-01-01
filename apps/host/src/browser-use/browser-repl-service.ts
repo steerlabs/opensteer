@@ -1,5 +1,5 @@
 import { answerTooLargeWords } from "@opensteer/browser-runtime-core";
-import { OpensteerError } from "@opensteer/core";
+import { isRaisedBeforeEffect, OpensteerError } from "@opensteer/core";
 import { z } from "zod";
 import type { Clock } from "@opensteer/shared/clock";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -137,7 +137,15 @@ const replyTooLarge = () =>
     "Browser result exceeds its byte or nesting limit. Narrow the query.",
   );
 
-function publicFailure(error: unknown): ReplFailure {
+function unconfirmedAction(): ReplFailure {
+  return {
+    code: "outcome-unknown",
+    message: "A browser action did not confirm its outcome. Observe the page before trying again.",
+    performed: [],
+  };
+}
+
+function publicFailure(error: unknown, mutation: boolean): ReplFailure {
   if (error instanceof OperationOutcomeUnknown)
     return { code: "outcome-unknown", message: error.message, performed: [] };
   // A7: lost contact, or a reply that did not come, leaves an effect unknown. An answer over the
@@ -147,12 +155,7 @@ function publicFailure(error: unknown): ReplFailure {
     error instanceof OpensteerError &&
     (error.reason === "outcome-unknown" || error.reason === "browser-tab-open-outcome-unknown")
   )
-    return {
-      code: "outcome-unknown",
-      message:
-        "A browser action did not confirm its outcome. Observe the page before trying again.",
-      performed: [],
-    };
+    return unconfirmedAction();
   if (
     error instanceof BrowserBridgeError ||
     (error instanceof OpensteerError && error.code !== "internal")
@@ -170,6 +173,7 @@ function publicFailure(error: unknown): ReplFailure {
   if (error instanceof BrowserUseCdpError && Number.isSafeInteger(error.code))
     return { code: "cdp-error", cdpCode: error.code, message: error.message, performed: [] };
   console.error("browser.repl.port.failed", error);
+  if (mutation && !isRaisedBeforeEffect(error)) return unconfirmedAction();
   return { code: "failed", message: "Browser operation failed.", performed: [] };
 }
 

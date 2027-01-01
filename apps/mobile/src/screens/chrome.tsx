@@ -7,6 +7,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
+import { shouldOfferDeviceApps } from "@opensteer/client/computers";
 import { useHostSelector } from "@opensteer/client/react";
 import type {
   BrowserSiteGrant,
@@ -80,6 +81,7 @@ function ChromeSettings(props: {
   readonly hostClient: HostClient;
 }): ReactNode {
   const { deploymentName, hostClient } = props;
+  const offerConnection = useHostSelector(hostClient, shouldOfferDeviceApps);
   const insets = useListContentInsets(space[32]);
   const showing = useScreenShowing();
   const wasShowing = useRef(showing);
@@ -124,9 +126,12 @@ function ChromeSettings(props: {
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
       >
-        <AppText role="secondary" tone="soft">
-          Let agents use websites you’re already signed in to in Chrome. You approve each site once.
-        </AppText>
+        {offerConnection ? (
+          <AppText role="secondary" tone="soft">
+            Let agents use websites you’re already signed in to in Chrome. You approve each site
+            once.
+          </AppText>
+        ) : null}
 
         <View style={styles.section}>
           <SectionLabel>Connected Chrome</SectionLabel>
@@ -137,7 +142,15 @@ function ChromeSettings(props: {
               <ActionLine line={missing} />
             )
           ) : sources.length === 0 ? (
-            <ConnectOnComputer deploymentName={deploymentName} />
+            offerConnection === null ? (
+              <PlaceholderRows count={1} />
+            ) : offerConnection ? (
+              <ConnectOnComputer deploymentName={deploymentName} />
+            ) : (
+              <AppText role="secondary" tone="soft">
+                To connect Chrome, you need a Mac in Opensteer.
+              </AppText>
+            )
           ) : (
             <>
               <RowGroup>
@@ -145,6 +158,7 @@ function ChromeSettings(props: {
                   <SourceRow
                     hostClient={hostClient}
                     key={source.id}
+                    offerConnection={offerConnection === true}
                     onChanged={(message) => {
                       announce(message);
                       reload();
@@ -153,14 +167,16 @@ function ChromeSettings(props: {
                   />
                 ))}
               </RowGroup>
-              <AppText role="caption" tone="muted">
-                To connect another Chrome, use Opensteer on that computer.
-              </AppText>
+              {offerConnection ? (
+                <AppText role="caption" tone="muted">
+                  To connect another Chrome, use Opensteer on that computer.
+                </AppText>
+              ) : null}
             </>
           )}
         </View>
 
-        {state === null ? null : (
+        {state === null || (!offerConnection && sites.length === 0) ? null : (
           <View style={styles.section}>
             <SectionLabel>Allowed sites</SectionLabel>
             {sites.length === 0 ? (
@@ -220,6 +236,7 @@ async function readSources(hostClient: HostClient): Promise<BrowserSourcesState>
 function SourceRow(props: {
   readonly hostClient: HostClient;
   readonly onChanged: (message: string) => void;
+  readonly offerConnection: boolean;
   readonly source: BrowserSourceSummary;
 }): ReactNode {
   const { hostClient, source } = props;
@@ -291,7 +308,8 @@ function SourceRow(props: {
   const disconnect = () => {
     Alert.alert(
       `Disconnect ${source.name}?`,
-      "Agents stop getting new sign-ins from this Chrome. Browsers already signed in stay signed in. To connect it again, use Opensteer on that computer.",
+      "Agents stop getting new sign-ins from this Chrome. Browsers already signed in stay signed in." +
+        (props.offerConnection ? " To connect it again, use Opensteer on that computer." : ""),
       [
         { style: "cancel", text: "Cancel" },
         {

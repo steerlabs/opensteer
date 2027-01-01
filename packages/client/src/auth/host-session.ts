@@ -373,7 +373,7 @@ export class HostSession implements HostSessionRecovery {
     this.#clearDeploymentSession = options.clearDeploymentSession;
     this.#exchange = options.exchange;
     this.#localOwner = options.localOwner;
-    this.#now = options.now ?? Date.now;
+    this.#now = options.now ?? (() => performance.now());
     this.#oauth = options.oauth;
     this.#recoveryCooldownMs = boundedRecoveryCooldown(
       options.recoveryCooldownMs ?? defaultRecoveryCooldownMs,

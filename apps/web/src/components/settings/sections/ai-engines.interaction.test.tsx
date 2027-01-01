@@ -11,7 +11,11 @@ import {
   type EnvironmentSummary,
   type HarnessSummary,
 } from "@opensteer/client/host";
-import { HarnessModelDescriptorSchema, type HostApiCommandOutput } from "@opensteer/protocol";
+import {
+  HarnessModelDescriptorSchema,
+  type HarnessObservedUsageWindow,
+  type HostApiCommandOutput,
+} from "@opensteer/protocol";
 import { ShellContext } from "../../app-shell.js";
 import { AiEngineSettings, DefaultModelSettings, ModelAccessSettings } from "./ai-engines.js";
 import { ExtraModels } from "./ai-account-models.js";
@@ -24,6 +28,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 async function mount(personalLinux = false) {
@@ -680,25 +685,21 @@ describe("an account's own settings", () => {
     expect(document.activeElement?.id).toBe(line.id);
   });
 
-  const inTwoDays = () => new Date(Date.now() + 2 * 24 * 60 * 60 * 1_000).toISOString();
   const withUsage =
-    (windows: readonly { label: string; usedPercent: number }[], limitReached = false) =>
+    (windows: HarnessObservedUsageWindow[], limitReached = false) =>
     (value: ReadyCatalog): ReadyCatalog => ({
       ...value,
       connections: value.connections.map((connection) => ({
         ...connection,
-        usage: {
-          ...connection.usage!,
-          limitReached,
-          windows: windows.map((window) => ({ ...window, resetsAt: inTwoDays() })),
-        },
+        usage: { limitReached, observedAt: new Date().toISOString(), windows },
       })),
     });
 
   it("shows the limit closest to running out on the line, and every limit once open", async () => {
+    const resetsAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1_000).toISOString();
     const usage = withUsage([
-      { label: "5h", usedPercent: 12 },
-      { label: "weekly", usedPercent: 81 },
+      { label: "5h", usedPercent: 12, resetsAt },
+      { label: "weekly", usedPercent: 81, resetsAt },
     ]);
     const { container, open, row } = await mountAccounts({ catalog: usage, opened: false });
     expect(row.querySelector(".ai-row__usage")?.textContent).toBe("81% used");
@@ -709,6 +710,52 @@ describe("an account's own settings", () => {
     ]);
     expect(container.querySelector("dl")?.textContent).toContain("12% used · resets ");
   });
+
+  it("drops each expired window from the account line while Settings stays open", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
+    const catalog = withUsage(
+      [
+        { label: "weekly", usedPercent: 31, resetsAt: "2026-12-22T12:00:10Z" },
+        { label: "5h", usedPercent: 100, resetsAt: "2026-12-22T12:00:03Z" },
+      ],
+      true,
+    );
+    const { row } = await mountAccounts({ catalog, opened: false });
+    await act(async () => vi.advanceTimersByTimeAsync(2_999));
+    expect(row.textContent).toContain("Limit reached");
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(row.textContent).not.toContain("Limit reached");
+    expect(row.querySelector(".ai-row__usage")?.textContent).toBe("31% used");
+    await act(async () => vi.advanceTimersByTimeAsync(7_000));
+    expect(row.querySelector(".ai-row__usage")).toBeNull();
+  });
+
+  it.each(["visibilitychange", "focus", "pageshow"])(
+    "keeps only unexpired usage when returning to the open account on %s",
+    async (event) => {
+      vi.useFakeTimers({ now: new Date("2026-12-22T12:00:00Z") });
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      const catalog = withUsage([
+        { label: "5h", usedPercent: 92, resetsAt: "2026-12-22T13:00:00Z" },
+        { label: "weekly", usedPercent: 28, resetsAt: null },
+      ]);
+      const { row } = await mountAccounts({ catalog });
+      expect(row.querySelector("dl")?.textContent).toContain("92% used");
+      if (event === "visibilitychange") {
+        visibility.mockReturnValue("hidden");
+        await act(async () => void document.dispatchEvent(new Event(event)));
+      }
+      // Wall time advanced while the page's timers were suspended.
+      vi.setSystemTime(new Date("2026-12-22T14:00:00Z"));
+      visibility.mockReturnValue("visible");
+      const target = event === "visibilitychange" ? document : window;
+      await act(async () => void target.dispatchEvent(new Event(event)));
+      expect([...row.querySelectorAll("dt")].map(({ textContent }) => textContent)).toEqual([
+        "Weekly",
+      ]);
+      expect(row.querySelector("dd")?.textContent).toBe("28% used");
+    },
+  );
 
   it("keeps the rare changes in one menu, and never the color or a sign-out on the page", async () => {
     const { menu, row } = await mountAccounts();

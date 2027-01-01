@@ -75,6 +75,21 @@ describe("Host response compression", () => {
     }
   });
 
+  it("compresses large message search results", async () => {
+    const app = await server();
+    try {
+      const response = await app.inject({
+        method: hostApi["tasks.search"].method,
+        url: "/v1/rpc/tasks.search",
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(response.headers["content-encoding"]).toBe("gzip");
+      expect(JSON.parse(gunzipSync(response.rawPayload).toString())).toEqual(data);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("keeps identity and small JSON responses varied", async () => {
     const app = await server();
     try {

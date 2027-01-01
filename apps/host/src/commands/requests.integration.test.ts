@@ -1365,6 +1365,45 @@ describeStore("command Requests at the Home", (it) => {
     expect(ran[0]?.command).toMatchObject({ from: copy.from, to: copy.to, sites: copy.sites });
   });
 
+  for (const type of ["browser.source.rename", "browser.source.revoke"] as const) {
+    it(`rechecks the paired Chrome name before approving ${type}`, async ({ storeFixture }) => {
+      const { f, store, database, run, door, approve, ran } = await setup(storeFixture);
+      const sourceId = createId("browserSource");
+      await database
+        .insertInto("browserSources")
+        .values({
+          id: sourceId,
+          ownerId: f.userId,
+          deviceId: (await addMac(database, f.runnerId, "Laptop")).deviceId,
+          name: "Work",
+          tokenHash: "0".repeat(64),
+          revokedAt: null,
+          lastSeenAt: null,
+        })
+        .execute();
+      const fields = { sourceId, idempotencyKey: randomUUID() };
+      const command: HostApiCommand =
+        type === "browser.source.rename"
+          ? { type, ...fields, name: "Office" }
+          : { type, ...fields };
+      const pending = await dispatchCommand(run, command, door(run));
+      if (pending.status !== "pending") throw new Error("Expected an approval request");
+      const id = RequestIdSchema.parse(pending.requestId);
+      const sentence = async () => (await store.requests.get(id))?.command?.sentence;
+      expect.soft(await sentence()).toContain("“Work” on “Laptop”");
+      await database
+        .updateTable("browserSources")
+        .set({ name: "Personal" })
+        .where("id", "=", sourceId)
+        .execute();
+      await expect(approve(id, command)).rejects.toMatchObject({ reason: "request-changed" });
+      expect(ran).toEqual([]);
+      expect(await sentence()).toContain("“Personal” on “Laptop”");
+      await approve(id, command);
+      expect(ran).toMatchObject([{ command: { type, sourceId } }]);
+    });
+  }
+
   it("tells browsers with matching names apart and checks their names again at approval", async ({
     storeFixture,
   }) => {
@@ -2684,6 +2723,40 @@ describeStore("command Requests at the Home", (it) => {
     expect(ran).toHaveLength(1);
     const { idempotencyKey: _key, ...sent } = ran[0]!.command as unknown as Record<string, unknown>;
     expect(sent).toEqual({ ...asked.command!.command, type: "harness.rename" });
+  });
+
+  it("asks again when the same words now describe a different parsed command", async ({
+    storeFixture,
+  }) => {
+    const { f, store, service, rename, ran, approve } = await setup(storeFixture);
+    // A card written before names were trimmed. Neither the title nor its notes quote the new name.
+    const asked = await service.propose({
+      ownerUserId: f.userId,
+      command: rename("  Work  "),
+      ask: { status: "ask", reason: "mode" },
+      face: 0,
+      proposer: {
+        kind: "run",
+        name: "Claude Code",
+        taskTitle: "Tidy up",
+        key: `task:${f.threadId}` as ProposerLineageKey,
+      },
+      origin: { runId: f.run.id, threadId: f.threadId },
+      callKey: randomUUID(),
+    });
+    if (asked.status !== "pending") throw new Error("Expected a pending rename");
+    const before = (await store.requests.get(asked.requestId))!.command!;
+    const revision = await store.requests.revision(asked.requestId);
+    expect(before.command.name).toBe("  Work  ");
+    await expect(approve(asked.requestId, {})).rejects.toMatchObject({ reason: "request-changed" });
+    expect(ran).toEqual([]);
+    expect(await store.requests.revision(asked.requestId)).not.toBe(revision);
+    const after = (await store.requests.get(asked.requestId))!.command!;
+    expect(after.sentence).toBe(before.sentence);
+    expect(after.command.name).toBe("Work");
+    expect(await approve(asked.requestId, {})).toMatchObject({ status: "done" });
+    expect(ran).toHaveLength(1);
+    expect(ran[0]!.command).toMatchObject(after.command);
   });
 
   it("checks its own words again at approval: changed since the person read them, the card is written anew and nothing runs", async ({
@@ -5237,5 +5310,209 @@ describeStore("command Requests at the Home", (it) => {
       triggerId: automation.trigger.id,
     });
     expect((await store.requests.get(fromAutomation.requestId as never))!.status).toBe("cancelled");
+  });
+
+  it("refreshes a changed face and approves files-stripped and pre-update pending cards", async ({
+    storeFixture,
+  }) => {
+    const { f, database, store, service, approve, ran } = await setup(storeFixture);
+    const runner = await database
+      .selectFrom("threads")
+      .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+      .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+      .select(["runners.id"])
+      .where("threads.id", "=", f.threadId)
+      .executeTakeFirstOrThrow();
+    await database
+      .updateTable("runners")
+      .set({ kind: "main" })
+      .where("id", "=", runner.id)
+      .execute();
+    const homeDeviceId = await store.requireSelfDeviceId(runner.id);
+
+    // A change of class requires a fresh decision even when the saved input still parses.
+    const remoteCreate = {
+      ...sampleCommand("harness.create").command,
+      environmentId: f.environmentId,
+      idempotencyKey: randomUUID(),
+      config: { baseUrl: "https://openrouter.ai/api/v1" },
+    } as HostApiCommand;
+    const askedRemote = (await service.propose({
+      ownerUserId: f.userId,
+      command: remoteCreate,
+      ask: { status: "ask", reason: "widens-other" },
+      face: 1,
+      proposer: {
+        kind: "run",
+        name: "Claude Code",
+        taskTitle: "Add engine",
+        key: `task:${f.threadId}` as ProposerLineageKey,
+      },
+      origin: { runId: f.run.id, threadId: f.threadId },
+      callKey: randomUUID(),
+    })) as { status: string; requestId: string };
+    expect(askedRemote.status).toBe("pending");
+    // Shorten the stored command's config so commandFace(saved) returns 0 ("widen-self")
+    // while the card was shown and stored as "widen-other".
+    await database
+      .updateTable("requests")
+      .set({
+        command: sql`jsonb_set(command, '{command,config}', '{}'::jsonb)`,
+      })
+      .where("id", "=", askedRemote.requestId as never)
+      .execute();
+    await expect(approve(askedRemote.requestId, {})).rejects.toMatchObject({
+      reason: "request-changed",
+    });
+    expect(ran).toEqual([]);
+    expect((await store.requests.get(askedRemote.requestId as never))!.command).toMatchObject({
+      face: "widen-self",
+      gives: null,
+      command: { config: {} },
+    });
+    expect(await approve(askedRemote.requestId, {})).toMatchObject({ status: "done" });
+    expect(ran.at(-1)?.command.type).toBe("harness.create");
+
+    // 2. A proposal whose saved grant lost main-computer files approves as today.
+    const connections = new AgentConnectionStore(database);
+    const conn = await connections.create({
+      userId: f.userId,
+      label: "Files helper",
+      clientName: "Files helper",
+      accessMode: "auto",
+      resource: "https://requests.opensteer.test/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "selected", tasks: false, resources: [] },
+    });
+    await connections.connect(conn.id, { accessHash: `hash-${randomUUID()}` });
+    const askedFiles = (await service.propose({
+      ownerUserId: f.userId,
+      command: {
+        type: "connection.update",
+        idempotencyKey: randomUUID(),
+        connectionId: conn.id,
+        expectedRevision: 1,
+        grant: {
+          scope: "selected",
+          tasks: true,
+          files: [homeDeviceId],
+          resources: [],
+        },
+      } as HostApiCommand,
+      ask: { status: "ask", reason: "widens-other" },
+      face: 1,
+      proposer: {
+        kind: "run",
+        name: "Claude Code",
+        taskTitle: "Widen helper",
+        key: `task:${f.threadId}` as ProposerLineageKey,
+      },
+      origin: { runId: f.run.id, threadId: f.threadId },
+      callKey: randomUUID(),
+    })) as { status: string; requestId: string };
+    expect(askedFiles.status).toBe("pending");
+    const savedFiles = await store.requests.get(askedFiles.requestId as never);
+    expect(savedFiles?.command?.command.grant).toEqual({
+      scope: "selected",
+      tasks: true,
+      resources: [],
+    });
+    expect(await approve(askedFiles.requestId, {})).toMatchObject({ status: "done" });
+
+    // 3. Pending cards from before the update:
+    const triggers = new TriggerStore(database);
+    const automation = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: f.threadId,
+      createdBy: f.userId,
+      idempotencyKey: randomUUID(),
+      name: "Pre-update automation",
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+      },
+      script: { interpreter: null, text: "console.log('old');" },
+    });
+    // 3a. Person's supervised Run proposing a script update: pending card approves directly.
+    const pendingOwn = (await service.propose({
+      ownerUserId: f.userId,
+      command: {
+        type: "trigger.update",
+        idempotencyKey: randomUUID(),
+        triggerId: automation.trigger.id,
+        input: {
+          expectedRevisionId: automation.trigger.currentRevisionId!,
+          script: { interpreter: null, text: "console.log('new');" },
+        },
+      } as HostApiCommand,
+      ask: { status: "ask", reason: "mode" },
+      face: 1,
+      proposer: {
+        kind: "run",
+        name: "Claude Code",
+        taskTitle: "Update automation",
+        key: `task:${f.threadId}` as ProposerLineageKey,
+      },
+      origin: { runId: f.run.id, threadId: f.threadId },
+      callKey: randomUUID(),
+    })) as { status: string; requestId: string };
+    expect(pendingOwn.status).toBe("pending");
+    expect(await approve(pendingOwn.requestId, {})).toMatchObject({ status: "done" });
+
+    // 3b. Connected agent on the person's automation whose pending card was written before the
+    // update (missing the owner-authority sentence): first approve refreshes the card with the
+    // new sentence, and approving the refreshed card succeeds.
+    const everything = await connections.create({
+      userId: f.userId,
+      label: "Pre-update agent",
+      clientName: "Pre-update agent",
+      accessMode: "full-access",
+      resource: "https://requests.opensteer.test/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(everything.id, { accessHash: `hash-${randomUUID()}` });
+    const pendingConn = (await service.propose({
+      ownerUserId: f.userId,
+      command: {
+        type: "trigger.update",
+        idempotencyKey: randomUUID(),
+        triggerId: automation.trigger.id,
+        input: {
+          expectedRevisionId: automation.trigger.currentRevisionId!,
+          script: { interpreter: null, text: "console.log('conn-new');" },
+        },
+      } as HostApiCommand,
+      ask: { status: "ask", reason: "lineage" },
+      face: 1,
+      proposer: {
+        kind: "connection",
+        name: "Pre-update agent",
+        taskTitle: null,
+        key: `connection:${everything.id}` as ProposerLineageKey,
+        connectionId: everything.id,
+        grantRevision: everything.grantRevision,
+      },
+      origin: { connectionId: everything.id },
+      callKey: randomUUID(),
+    })) as { status: string; requestId: string };
+    expect(pendingConn.status).toBe("pending");
+    // Rewrite the stored row back to pre-update words (without the owner-authority sentence).
+    const preUpdateGives = "Its script runs on this Home's computer, as its user.";
+    await database
+      .updateTable("requests")
+      .set({
+        command: sql`jsonb_set(command, '{gives}', to_jsonb(${preUpdateGives}::text))`,
+      })
+      .where("id", "=", pendingConn.requestId as never)
+      .execute();
+    await expect(approve(pendingConn.requestId, {})).rejects.toMatchObject({
+      reason: "request-changed",
+    });
+    const refreshed = await store.requests.get(pendingConn.requestId as never);
+    expect(refreshed?.command?.gives).toBe(
+      "Its script runs on this Home's computer, as its user. It will still use your access.",
+    );
+    expect(await approve(pendingConn.requestId, {})).toMatchObject({ status: "done" });
   });
 });

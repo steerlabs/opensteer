@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,24 +68,25 @@ describe("integration database teardown", () => {
     }
   });
 
-  /** A run whose lock trace is complete and acyclic. */
-  async function started(): Promise<{ teardown: () => Promise<void>; trace: string }> {
+  async function started(violations: readonly string[] = []) {
     const project = {
       config: { maxWorkers: 1, pool: "forks", isolate: true, retry: 0 },
       provide: () => {},
       vitest: { state: { getFilepaths: () => [] } },
     } as unknown as TestProject;
     const teardown = await setup(project);
+    const worker = join(process.env.OPENSTEER_LOCK_ORDER_TRACE_DIRECTORY!, "worker-1.jsonl");
     writeFileSync(
-      join(process.env.OPENSTEER_LOCK_ORDER_TRACE_DIRECTORY!, "worker-1.jsonl"),
+      worker,
       [
         { type: "file-start", file: "/fixture.ts", worker: "1" },
+        ...violations.map((message) => ({ type: "violation", message })),
         { type: "file-end", file: "/fixture.ts", worker: "1" },
       ]
         .map((line) => JSON.stringify(line))
         .join("\n") + "\n",
     );
-    return { teardown, trace: process.env.OPENSTEER_LOCK_ORDER_TRACE! };
+    return { teardown, trace: process.env.OPENSTEER_LOCK_ORDER_TRACE!, worker };
   }
 
   function expectEvidence(trace: string): void {
@@ -121,24 +122,38 @@ describe("integration database teardown", () => {
     expectEvidence(trace);
   });
 
+  it("keeps the original lock failure evidence without duplicating the raw trace", async () => {
+    process.env.OPENSTEER_LOCK_ORDER_MODE = "enforce";
+    const { teardown, trace, worker } = await started(["threads -> workspaces"]);
+    const original = readFileSync(worker, "utf8");
+
+    await expect(teardown()).rejects.toThrow(/1 rank\/order violations/u);
+
+    expect(process.exitCode).toBe(1);
+    expectEvidence(trace);
+    expect(readFileSync(worker, "utf8")).toBe(original);
+    expect(existsSync(trace)).toBe(false);
+  });
+
   it("keeps the evidence of a run that only records", async () => {
     process.env.OPENSTEER_LOCK_ORDER_MODE = "record";
-    const { teardown, trace } = await started();
+    const { teardown, trace, worker } = await started(["threads -> workspaces"]);
 
     await teardown();
 
     expectEvidence(trace);
-    expect(existsSync(trace)).toBe(true);
+    expect(readFileSync(trace, "utf8")).toBe(readFileSync(worker, "utf8"));
   });
 
   it("keeps the evidence of a passing run that was given a trace path", async () => {
     const directory = mkdtempSync(join(tmpdir(), "opensteer-asked-trace-"));
     process.env.OPENSTEER_LOCK_ORDER_TRACE = join(directory, "locks.jsonl");
-    const { teardown, trace } = await started();
+    const { teardown, trace, worker } = await started();
 
     await teardown();
 
     expect(dirname(trace)).toBe(directory);
     expectEvidence(trace);
+    expect(readFileSync(trace, "utf8")).toBe(readFileSync(worker, "utf8"));
   });
 });

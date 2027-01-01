@@ -396,6 +396,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   activityOwner = null,
   onOpenActivity,
   onReply,
+  onRestored,
   onActivityAnchor,
   renderTask,
   requestShown = false,
@@ -445,6 +446,8 @@ export const AgentTranscript = memo(function AgentTranscript({
   onOpenActivity?: ((turnKey: string, opener: HTMLElement) => void) | undefined;
   /** Given, each reply in a conversation offers to be quoted into the composer. */
   onReply?: ((message: MessageEntry) => void) | undefined;
+  /** Edit has returned a local message to this conversation's draft. */
+  onRestored?: () => void;
   /**
    * Draws a task's card under the reply that handed it out. Only a surface
    * holding the Host client can offer to view or stop one, so without it tasks
@@ -540,8 +543,13 @@ export const AgentTranscript = memo(function AgentTranscript({
     });
   }, []);
   const deliveryFeedback = useMemo(
-    () => ({ shown: deliveryStatus, notes: deliveryNotes, note: noteDelivery }),
-    [deliveryStatus, deliveryNotes, noteDelivery],
+    () => ({
+      shown: deliveryStatus,
+      notes: deliveryNotes,
+      note: noteDelivery,
+      ...(onRestored ? { restored: onRestored } : {}),
+    }),
+    [deliveryStatus, deliveryNotes, noteDelivery, onRestored],
   );
   const activities = useMemo(() => {
     if (!conversation) return noActivities;
@@ -750,11 +758,15 @@ export const AgentTranscript = memo(function AgentTranscript({
       if (slot) riseIn(slot);
     }
   }, [liveCut, rowKeys]);
-  const observeSlot = (key: string, element: HTMLElement | null) => {
-    virtual.observeRow(key, element);
-    if (element) slots.current.set(key, element);
-    else slots.current.delete(key);
-  };
+  const { observeRow } = virtual;
+  const observeSlot = useCallback(
+    (key: string, element: HTMLElement | null) => {
+      observeRow(key, element);
+      if (element) slots.current.set(key, element);
+      else slots.current.delete(key);
+    },
+    [observeRow],
+  );
   // Paging across a steer can give the selected turn another key. A manual
   // choice belongs to this particular jump, independent of that key.
   const reveal = useMemo(
@@ -791,13 +803,9 @@ export const AgentTranscript = memo(function AgentTranscript({
         }
         const row = rows[item.index]!;
         return (
-          <div
-            className="transcript__virtual-slot"
-            key={row.key}
-            ref={(element) => observeSlot(row.key, element)}
-          >
+          <VirtualSlot key={row.key} rowKey={row.key} observeSlot={observeSlot}>
             {renderRowAt(item.index)}
-          </div>
+          </VirtualSlot>
         );
       })
     : rows.map((_, index) => renderRowAt(index));
@@ -859,6 +867,27 @@ export const AgentTranscript = memo(function AgentTranscript({
     </TranscriptDisclosures>
   );
 });
+
+// A retained slot keeps its ref so changing the window never restarts its size observation.
+function VirtualSlot({
+  children,
+  observeSlot,
+  rowKey,
+}: {
+  readonly children: ReactNode;
+  readonly observeSlot: (key: string, element: HTMLElement | null) => void;
+  readonly rowKey: string;
+}) {
+  const ref = useCallback(
+    (element: HTMLElement | null) => observeSlot(rowKey, element),
+    [observeSlot, rowKey],
+  );
+  return (
+    <div className="transcript__virtual-slot" ref={ref}>
+      {children}
+    </div>
+  );
+}
 
 /* ---- A turn ---- */
 
@@ -2533,7 +2562,10 @@ function OwnMessage({
   );
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
   // A waiting preview has no transcript body to expand until its turn.
-  const clippedQueue = queued && !previewMessage.itemId && previewMessage.previewTruncated;
+  const clippedQueue =
+    (queued || previewMessage.queuePending) &&
+    !previewMessage.itemId &&
+    previewMessage.previewTruncated;
   const outbox = client ? hostMessageOutbox(client) : null;
   const computer = useClientConnectionName(client?.connection ?? null);
   const away = useMainComputerAway(client?.connection ?? null);
@@ -2672,7 +2704,7 @@ function OwnMessage({
                     viewerUserId={viewerUserId}
                   />
                 ) : null}
-                <CopyMark label="Copy message" text={message.body} />
+                {clippedQueue ? null : <CopyMark label="Copy message" text={message.body} />}
               </div>
             )}
             <div className="msg--user">

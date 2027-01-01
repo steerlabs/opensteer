@@ -224,8 +224,7 @@ export class DesktopHomeUi {
     if (booting.committedDocumentId === null) return;
     if (effectiveDocumentId !== undefined && effectiveDocumentId !== booting.committedDocumentId)
       return;
-    clearTimeout(booting.timer);
-    this.#booting = null;
+    this.#cancelBoot();
   }
 
   state(): DesktopHomeUiState {
@@ -242,12 +241,20 @@ export class DesktopHomeUi {
   }
 
   setWindow(window: HomeUiWindow | null): void {
+    if (this.#window && this.#window !== window) {
+      // Closing a window can abort its load or leave it waiting for a boot signal.
+      // Neither says anything about whether the build works.
+      ++this.#loadGeneration;
+      this.#entryGeneration = null;
+      this.#pending = null;
+      this.#cancelBoot();
+    }
     this.#window = window;
   }
 
   /** A window that went away; a newer window keeps its place. */
   releaseWindow(window: HomeUiWindow): void {
-    if (this.#window === window) this.#window = null;
+    if (this.#window === window) this.setWindow(null);
   }
 
   /** Resolves once any in-flight Home UI restore or window switch has settled. */
@@ -262,7 +269,9 @@ export class DesktopHomeUi {
 
   /** Where a new main window opens: from what this computer already has, never the network. */
   async entryUrl(): Promise<string> {
+    const window = this.#window;
     await this.#restoring;
+    if (!window || window !== this.#window || this.#disposed) return desktopAppEntryUrl;
     const build = this.#desired();
     this.#serve(build);
     if (!build || !this.#served) {
@@ -578,8 +587,7 @@ export class DesktopHomeUi {
   dispose(): void {
     this.#disposed = true;
     this.#stopCheck();
-    if (this.#booting) clearTimeout(this.#booting.timer);
-    this.#booting = null;
+    this.#cancelBoot();
     this.#listeners.clear();
   }
 
@@ -593,10 +601,7 @@ export class DesktopHomeUi {
   #serve(build: HomeUiCachedBuild | null): void {
     const home = this.#attached;
     this.#served = build && home ? { home, build } : null;
-    if (this.#booting && this.#booting.build !== this.#served?.build) {
-      clearTimeout(this.#booting.timer);
-      this.#booting = null;
-    }
+    if (this.#booting && this.#booting.build !== this.#served?.build) this.#cancelBoot();
   }
 
   async #restore(deploymentId: DeploymentId): Promise<void> {
@@ -796,7 +801,7 @@ export class DesktopHomeUi {
     if (!window || this.#disposed) return;
     const attached = this.#attached;
     await this.#loaded;
-    if (this.#disposed || this.#attached !== attached) return;
+    if (this.#disposed || this.#attached !== attached || this.#window !== window) return;
     const desired = this.#desired();
     const url = window.url();
     const origin = desktopUrlOrigin(url);
@@ -901,9 +906,14 @@ export class DesktopHomeUi {
       .catch((cleared: unknown) => this.#log("desktop.home-ui.clear-failed", fields(cleared)));
   }
 
+  #cancelBoot(): void {
+    if (this.#booting) clearTimeout(this.#booting.timer);
+    this.#booting = null;
+  }
+
   /** A served build's document has `bootTimeoutMs` to start, or the window shows the stock UI. */
   #awaitBoot(origin: string, build: HomeUiCachedBuild): void {
-    if (this.#booting) clearTimeout(this.#booting.timer);
+    this.#cancelBoot();
     const timer = setTimeout(() => {
       if (this.#booting?.timer !== timer) return;
       this.#booting = null;

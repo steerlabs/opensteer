@@ -83,6 +83,7 @@ function desktopTags(tags, pattern) {
 export async function checkReleasedApis({
   root = process.cwd(),
   request,
+  githubToken,
   report = console.log,
 } = {}) {
   const tags = git(
@@ -111,6 +112,7 @@ export async function checkReleasedApis({
       if (!request) return tag;
       const response = await request(
         `https://api.github.com/repos/steerlabs/opensteer/releases/tags/${tag}`,
+        githubToken ? { headers: { authorization: `Bearer ${githubToken}` } } : undefined,
       );
       if (response.status === 404) continue;
       if (!response.ok) throw Error(`Cannot verify GitHub release ${tag} (${response.status})`);
@@ -220,9 +222,10 @@ if (import.meta.main) {
     console.log(`Verified ${surface} at ${sha} is compatible with supported devices.`);
   } else {
     await checkReleasedApis({
+      githubToken: process.env.GITHUB_TOKEN,
       request:
         mode === "--live"
-          ? (url) => fetch(url, { signal: AbortSignal.timeout(15_000) })
+          ? (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(15_000) })
           : undefined,
     });
     console.log("Verified release compatibility.");

@@ -593,7 +593,11 @@ it("answers a message Claude has yet to read after a turn of its own fails", asy
   });
   await vi.waitFor(() => expect(f.background).toHaveLength(2));
   await f.turn("Still there?", "Yes.");
-  expect(f.replies()).toEqual(["OK", expect.stringContaining("API Error: 500"), "Yes."]);
+  expect(f.replies()).toEqual([
+    "OK",
+    "Claude couldn’t complete the request. Try again in a moment.",
+    "Yes.",
+  ]);
   expect(f.types().at(-1)).toBe("run.completed");
 });
 

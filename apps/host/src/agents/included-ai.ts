@@ -18,7 +18,11 @@ import {
 } from "@opensteer/core";
 import { personalDeploymentOwner, type OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
-import { keyRenewalCapability, type HarnessInstanceCatalog } from "@opensteer/protocol";
+import {
+  keyRenewalCapability,
+  type HarnessInstanceCatalog,
+  type HostBootstrapHarness,
+} from "@opensteer/protocol";
 import type { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import {
   harnessInspectionDefinition,
@@ -52,6 +56,7 @@ export function includedLease(value: string | undefined): Policy {
 }
 
 type LastAnswer = "personal" | "guest";
+export type IncludedAccount = NonNullable<HostBootstrapHarness["includedAi"]>;
 
 function samePolicy(left: Policy, right: Policy): boolean {
   return (
@@ -84,22 +89,28 @@ export async function loadHomeAiPolicy(
   const last =
     saved === marker("personal") ? "personal" : saved === marker("guest") ? "guest" : undefined;
   const policy = homeAiPolicy(main, !!home, last);
+  const remember = async (next: string) => {
+    if (!file || saved === next) return;
+    try {
+      await replacePrivateFileAtomically(file, next);
+      saved = next;
+    } catch {
+      // A missing cache must never prevent this lease. Try saving again at renewal.
+      saved = undefined;
+      console.warn("Could not remember this computer’s catalogue setting");
+    }
+  };
   return {
     ...policy,
-    async beforeLease(lease: string | undefined) {
-      if (!file) return;
-      // A command can be claimed as soon as the lease write commits.
-      policy.prepare(lease);
-      const next = marker(lease !== undefined ? "guest" : "personal");
-      if (saved === next) return;
-      try {
-        await replacePrivateFileAtomically(file, next);
-        saved = next;
-      } catch {
-        // A missing cache must never prevent this lease. Try saving again at renewal.
-        saved = undefined;
-        console.warn("Could not remember this computer’s catalogue setting");
-      }
+    async beforeLease(lease: string | undefined, leased = false) {
+      const prepared = policy.prepare(lease, leased);
+      // A restart may use the more restrictive list right away. Only remember a
+      // switch back to the personal list once the lease write has succeeded.
+      if (lease !== undefined) await remember(marker("guest"));
+      return {
+        ...prepared,
+        ...(lease === undefined ? { onRecorded: () => remember(marker("personal")) } : {}),
+      };
     },
   };
 }
@@ -108,16 +119,34 @@ export function homeAiPolicy(main: EnvironmentId, personalLinux: boolean, last?:
   let pending = personalLinux && last === undefined;
   let current = personalLinux && last === "guest" ? includedLease("key-only") : undefined;
   let reported = current;
+  // A remembered guest starts key-only, and losing the lease also reports "ended".
+  // Only prepare sees the Account's actual answer. Neither fallback should turn off a returning AI.
+  let confirmedEnd = false;
+  let reportedEnd = false;
   const policyFor = (id: string) => (id === main ? current : undefined);
   const revisit = new Set<HarnessInstanceId>();
   return {
     current: () => current,
     policyFor,
+    includedAccount(id: string): IncludedAccount {
+      if (id !== main || !personalLinux) return "removable";
+      if (pending || managesIncluded(current)) return "managed";
+      if (!current) return "removable";
+      return confirmedEnd ? "ended" : "managed";
+    },
     pending: (id?: string) => pending && (id === undefined || id === main),
-    prepare(lease: string | undefined) {
+    prepare(lease: string | undefined, leased = false) {
+      confirmedEnd = personalLinux && (lease === "ended" || lease === "key-only");
       const next = personalLinux ? includedLease(lease) : undefined;
-      if (!!next !== !!current) pending = true;
-      current = sameState(current, next) ? current : next;
+      const switching = !!next !== !!current;
+      if (switching) pending = true;
+      // While work can still run, a renewal can restrict it immediately but only a
+      // recorded renewal can supply a new grant or bring free models back.
+      // Held commands need the policy in place as soon as the lease write commits.
+      if (leased && next?.grant) current ??= includedLease("ended");
+      else if (leased && !next && current) current = includedLease("ended");
+      else current = sameState(current, next) ? current : next;
+      return { switching };
     },
     filter(id: EnvironmentId, catalog: HarnessInstanceCatalog) {
       if (pending && id === main) {
@@ -139,7 +168,8 @@ export function homeAiPolicy(main: EnvironmentId, personalLinux: boolean, last?:
       const switched = pending || !!previous !== !!current;
       const refresh = switched ? [...revisit] : [];
       if (switched) revisit.clear();
-      const changed = pending || !samePolicy(previous, current);
+      const changed = pending || !samePolicy(previous, current) || confirmedEnd !== reportedEnd;
+      reportedEnd = confirmedEnd;
       pending = false;
       return { changed, refresh };
     },
@@ -168,6 +198,8 @@ interface Choice {
 
 const ownAi = "Sign in with your plan or add an API key in Settings → AI.";
 
+export const includedWaiting = "Waiting for included AI. " + ownAi;
+
 export function includedUnavailable(policy: Policy) {
   return policy?.ownKeyOnly
     ? "Included AI is unavailable. " + ownAi
@@ -182,7 +214,7 @@ export function dispatchRefusal(
 ): string | undefined {
   const managed = includedProfile(harness.config);
   if (managed && (!policy || policy.ended)) return includedUnavailable(policy);
-  if (managed && !availableIncluded(policy)) return "Waiting for included AI. " + ownAi;
+  if (managed && !availableIncluded(policy)) return includedWaiting;
   if ((managed || (policy && harness.driverKind === "opencode")) && !model)
     return "This AI isn’t available here. " + ownAi;
   for (const choice of [selection, model]) {

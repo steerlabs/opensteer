@@ -1,5 +1,10 @@
 import { credentialStorageError, type NativeOAuthManager } from "@opensteer/client/auth";
-import { createPersonalStreamCache, personalCacheFormat } from "@opensteer/client/host";
+import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
+import {
+  createPersonalStreamCache,
+  HttpHostClient,
+  personalCacheFormat,
+} from "@opensteer/client/host";
 import { createId } from "@opensteer/core";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { expect, test, vi } from "vitest";
@@ -574,3 +579,366 @@ test("rechecks the fence and lease after the credential or body read crosses a c
   expect(await write).toBe(false);
   expect(await storage.list()).toEqual([]);
 });
+
+test.each([false, true])(
+  "immediate offline return with saved tabs present = %s does not wait on task headers",
+  async (withTabs) => {
+    const fs = new MemoryPrivateFilesystem();
+    const home = new MockPersonalHost(new MockHostClient({ latencyMs: 0 }));
+    const id = home.client.getSnapshot().deploymentId!;
+    const storage = fileCheckpointStorage(fs, directory, signedIn("login"));
+    const cache = createPersonalStreamCache(storage);
+    const options = {
+      baseUrl: "http://home",
+      cacheDeploymentId: id,
+      savedStart: "immediate",
+      capabilities: [],
+      fetch: home.fetch,
+      webSocketFactory: () => home.connect(),
+    } as const;
+    const savedTabs = { localRunnerId: () => null };
+    const first = new HttpHostClient({
+      ...options,
+      streamCache: cache,
+      ...(withTabs && { savedTabs }),
+    });
+    try {
+      await first.load();
+      if (withTabs) await vi.waitFor(() => expect(first.getSnapshot().tabs.complete).toBe(true));
+      first.flushSavedState();
+      await vi.waitFor(async () => expect(await storage.list()).toHaveLength(withTabs ? 2 : 1));
+    } finally {
+      first.dispose();
+      home.dispose();
+    }
+    const shell = (await cache.latestShell(id))!;
+    const tabs = await cache.load({ ...shell.scope, scopeKey: "tabs" });
+    const savedIds = tabs?.kind === "tabs" ? tabs.state.tabs.map((tab) => tab.tabId) : [];
+    expect(savedIds.length > 0).toBe(withTabs);
+    const initial = await onDisk(fs);
+    for (let i = 0; i < 64; i++) {
+      const raw = JSON.stringify([
+        personalCacheFormat,
+        id,
+        shell.scope.viewerId,
+        shell.scope.epoch,
+        `thread:${i}`,
+        String(i),
+      ]);
+      expect(await storage.write(raw, "detail", { ...shell.scope, fence: shell.fence })).toBe(true);
+    }
+    const details = new Set(
+      (await onDisk(fs))
+        .filter((name) => !initial.includes(name))
+        .map((name) => `${directory}/${name}`),
+    );
+    const total = withTabs ? 66 : 65;
+    // The previous launch learned which files held details in one complete scan.
+    expect(await fileCheckpointStorage(fs, directory, signedIn("login")).list()).toHaveLength(
+      total,
+    );
+    const paths = (await onDisk(fs)).filter((name) => name.endsWith(".json"));
+    expect(paths).toHaveLength(total);
+    expect(paths.every((name) => /^[0-9a-f]{16}\.json$/u.test(name))).toBe(true);
+    const release = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<string>();
+    const readHeader = vi.fn(async (path: string, max: number) => {
+      if (details.has(path)) {
+        blocked.resolve("detail");
+        await release.promise;
+      }
+      const bytes = new TextEncoder().encode(fs.text(path)!);
+      return { prefix: bytes.subarray(0, max), size: bytes.length };
+    });
+    const list = vi.spyOn(fs, "listFiles");
+    const full = vi.spyOn(fs, "readFile");
+    const next = fileCheckpointStorage(fs, directory, signedIn("login"), { readHeader });
+    const client = new HttpHostClient({
+      ...options,
+      savedTabs,
+      streamCache: createPersonalStreamCache(next),
+    });
+    try {
+      const firstResult = await Promise.race([
+        blocked.promise,
+        client.initialSavedState!.then(() => "restored"),
+      ]);
+      release.resolve();
+      await client.initialSavedState;
+      const headers = readHeader.mock.calls.map(([path]) => path);
+      expect(client.getSnapshot().user?.id).toBe(shell.scope.viewerId);
+      expect(client.getSnapshot().tabs.strip.ordered.toSorted()).toEqual(savedIds.toSorted());
+      expect({
+        firstResult,
+        headers: headers.length,
+        details: headers.filter((path) => details.has(path)).length,
+      }).toEqual({
+        firstResult: "restored",
+        headers: withTabs ? 2 : 1,
+        details: 0,
+      });
+      expect(full).toHaveBeenCalledTimes(withTabs ? 3 : 2);
+      expect(await next.list()).toHaveLength(total);
+      expect(list).toHaveBeenCalledOnce();
+      expect(readHeader).toHaveBeenCalledTimes(total);
+      // Earlier apps remove everything outside their 16-hex checkpoint names.
+      for (const name of await onDisk(fs)) {
+        if (!paths.includes(name)) await fs.removeFile(`${directory}/${name}`);
+      }
+      expect(await onDisk(fs)).toEqual(paths);
+      const again = fileCheckpointStorage(fs, directory, signedIn("login"));
+      expect(await again.list()).toHaveLength(total);
+      for (const { key } of await next.list())
+        expect(await again.read(key)).toBe(await next.read(key));
+    } finally {
+      release.resolve();
+      client.dispose();
+    }
+  },
+);
+
+const detailKey = (id: string) =>
+  JSON.stringify([personalCacheFormat, deploymentId, "viewer", "e", `thread:${id}`, id]);
+
+test.each(["changed names", "damaged hint", "journal", "no space", "detail read error"])(
+  "a disposable phone index handles %s without losing checkpoints",
+  async (scenario) => {
+    const fs = new MemoryPrivateFilesystem();
+    const open = () => fileCheckpointStorage(fs, directory, signedIn("login"));
+    const writer = open();
+    await writer.write(key("shell"), record("shell"), guard);
+    await writer.write(detailKey("a"), "old", guard);
+    const mark = vi.spyOn(fs, "writeFileExclusive");
+    if (scenario === "no space") mark.mockRejectedValue(new Error("full"));
+    const warm = open();
+    expect(await warm.list()).toHaveLength(2);
+    const path = mark.mock.calls[0]![0];
+    let detail = detailKey("a");
+    if (scenario === "changed names") {
+      await warm.remove([detail]);
+      detail = detailKey("b");
+    }
+    await warm.write(detail, "new", guard);
+    expect(mark).toHaveBeenCalledOnce();
+    if (scenario === "damaged hint") {
+      await fs.removeFile(path);
+      fs.put(path.replace(/details-[01]+-/u, "details-11-"), "");
+    }
+    const file = (await onDisk(fs))
+      .map((name) => `${directory}/${name}`)
+      .find((p) => fs.text(p)?.endsWith("\nnew"))!;
+    if (scenario === "journal") fs.put(`${file}.new`, "half");
+    let fail = scenario === "detail read error";
+    const readHeader = vi.fn(async (name: string, max: number) => {
+      if (name === file && fail) throw new Error("unavailable");
+      const bytes = new TextEncoder().encode(fs.text(name)!);
+      return { prefix: bytes.subarray(0, max), size: bytes.length };
+    });
+    const next = fileCheckpointStorage(fs, directory, signedIn("login"), { readHeader });
+    expect(await next.read(key("shell"))).toBe(record("shell"));
+    if (fail) {
+      expect(readHeader).toHaveBeenCalledOnce();
+      await expect(next.read(detail)).rejects.toThrow("could not be read");
+      fail = false;
+    }
+    expect(readHeader).toHaveBeenCalledTimes(scenario === "detail read error" ? 3 : 2);
+    expect(await next.read(detail)).toBe("new");
+    expect(fs.text(`${file}.new`)).toBeNull();
+    expect(await next.list()).toHaveLength(2);
+  },
+);
+
+test.each(["replace", "remove", "clear", "evict"] as const)(
+  "a held detail scan does not block the shell or race a concurrent %s",
+  async (action) => {
+    const fs = new MemoryPrivateFilesystem();
+    const writer = fileCheckpointStorage(fs, directory, signedIn("login"));
+    const identity = { ...viewer, epoch: "e", format: personalCacheFormat } as const;
+    const shell = JSON.stringify([personalCacheFormat, deploymentId, "viewer", "e", "shell", null]);
+    const detail = detailKey("a");
+    await writer.write(shell, JSON.stringify({ kind: "shell", scope: identity, fence: 0 }), guard);
+    const [shellName] = await onDisk(fs);
+    await writer.write(detail, "old", guard);
+    await fileCheckpointStorage(fs, directory, signedIn("login")).list();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const readHeader = vi.fn(async (path: string, max: number) => {
+      const file = new TextEncoder().encode(fs.text(path)!);
+      if (path !== `${directory}/${shellName}`) {
+        entered.resolve();
+        await release.promise;
+      }
+      return { prefix: file.subarray(0, max), size: file.length };
+    });
+    const storage = fileCheckpointStorage(fs, directory, signedIn("login"), { readHeader });
+    const cache = createPersonalStreamCache(storage, { detailBudget: { entries: 1, bytes: 4096 } });
+    const first = cache.latestShell();
+    const listing = storage.list();
+    await entered.promise;
+    const restored = await first;
+    expect(restored?.kind).toBe("shell");
+    const writes = vi.spyOn(fs, "writeFileAtomic");
+    const removals = vi.spyOn(fs, "removeFile");
+    const change = {
+      replace: () => storage.write(detail, "new", guard),
+      remove: () => cache.removeThread(identity, "a"),
+      clear: () => cache.clear(),
+      evict: () =>
+        cache.commit(
+          { kind: "detail", scope: { ...identity, scopeKey: "thread:b" } } as never,
+          () => true,
+          0,
+        ),
+    }[action]();
+    expect(await cache.latestShell()).toEqual(action === "clear" ? null : restored);
+    expect(readHeader).toHaveBeenCalledTimes(2);
+    expect(writes).not.toHaveBeenCalled();
+    expect(removals).not.toHaveBeenCalled();
+    release.resolve();
+    await listing;
+    expect(await change).toBe(action === "replace" || action === "evict" ? true : undefined);
+    expect(await storage.read(detail)).toBe(action === "replace" ? "new" : null);
+    const restarted = fileCheckpointStorage(fs, directory, signedIn("login"));
+    expect(await restarted.read(detail)).toBe(action === "replace" ? "new" : null);
+    expect(await restarted.list()).toHaveLength(
+      action === "clear" ? 0 : action === "remove" ? 1 : 2,
+    );
+  },
+);
+
+async function markedOfflineFixture() {
+  const fs = new MemoryPrivateFilesystem();
+  const identity = { ...viewer, epoch: "e", format: personalCacheFormat } as const;
+  const writer = createPersonalStreamCache(fileCheckpointStorage(fs, directory, signedIn("login")));
+  const commitAndPath = async (checkpoint: Record<string, unknown>) => {
+    const before = new Set(await onDisk(fs));
+    expect(await writer.commit(checkpoint as never, () => true, 0)).toBe(true);
+    const added = (await onDisk(fs)).find((name) => !before.has(name));
+    expect(added).toBeDefined();
+    return `${directory}/${added!}`;
+  };
+  await commitAndPath({
+    kind: "shell",
+    scope: { ...identity, scopeKey: "shell" },
+    cursor: { ...viewer, epoch: "e", scopeKey: "shell", afterSequence: "1" },
+    state: {},
+  });
+  await commitAndPath({
+    kind: "tabs",
+    scope: { ...identity, scopeKey: "tabs" },
+    state: { tabs: [] },
+  });
+  const thread0Path = await commitAndPath({
+    kind: "detail",
+    scope: { ...identity, scopeKey: "thread:0" },
+    cursor: { ...viewer, epoch: "e", scopeKey: "thread:0", afterSequence: "2" },
+    state: { thread: { id: "0" } },
+  });
+  const nodePath = await commitAndPath({
+    kind: "detail",
+    scope: { ...identity, scopeKey: "node:n1" },
+    cursor: { ...viewer, epoch: "e", scopeKey: "node:n1", afterSequence: "3" },
+    state: { thread: { id: "0" } },
+  });
+  const thread1Path = await commitAndPath({
+    kind: "detail",
+    scope: { ...identity, scopeKey: "thread:1" },
+    cursor: { ...viewer, epoch: "e", scopeKey: "thread:1", afterSequence: "4" },
+    state: { thread: { id: "1" } },
+  });
+  expect(await fileCheckpointStorage(fs, directory, signedIn("login")).list()).toHaveLength(5);
+  expect((await onDisk(fs)).filter((name) => name.startsWith("details-"))).toHaveLength(1);
+  return { fs, identity, thread0Path, nodePath, thread1Path };
+}
+
+test.each([
+  { mode: "read", scopeKey: "thread:0", afterSequence: "2" },
+  { mode: "list", scopeKey: "node:n1", afterSequence: "3" },
+] as const)(
+  "first offline detail $mode after shell startup retries a single transient header error",
+  async ({ mode, scopeKey, afterSequence }) => {
+    const { fs, identity, thread0Path, nodePath, thread1Path } = await markedOfflineFixture();
+    const targetPath = mode === "read" ? thread0Path : nodePath;
+    const siblingPath = mode === "read" ? nodePath : thread0Path;
+    const counts = new Map<string, number>();
+    let failOnce = true;
+    const readHeader = vi.fn(async (path: string, max: number) => {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+      if (path === targetPath && failOnce) {
+        failOnce = false;
+        throw new Error("Protected data is unavailable.");
+      }
+      const bytes = new TextEncoder().encode(fs.text(path)!);
+      return { prefix: bytes.subarray(0, max), size: bytes.length };
+    });
+    const storage = fileCheckpointStorage(fs, directory, signedIn("login"), { readHeader });
+    const cache = createPersonalStreamCache(storage);
+    expect(await cache.latestShell(deploymentId)).toMatchObject({ kind: "shell" });
+    expect(await cache.load({ ...identity, scopeKey: "tabs" })).toMatchObject({ kind: "tabs" });
+    expect(await cache.fence(viewer)).toBe(0);
+    expect(readHeader).toHaveBeenCalledTimes(2);
+    expect(await cache.load({ ...identity, scopeKey })).toMatchObject({
+      kind: "detail",
+      scope: { scopeKey },
+      cursor: { afterSequence },
+    });
+    expect(counts.get(targetPath)).toBe(2);
+    expect(counts.get(siblingPath)).toBe(1);
+    expect(counts.get(thread1Path)).toBe(1);
+  },
+);
+
+test.each([
+  { mode: "read", scopeKey: "thread:0", afterSequence: "2" },
+  { mode: "list", scopeKey: "node:n1", afterSequence: "3" },
+] as const)(
+  "persistent detail header errors on first $mode stay bounded, skip shell refreshes, and recover",
+  async ({ mode, scopeKey, afterSequence }) => {
+    const { fs, identity, thread0Path, nodePath, thread1Path } = await markedOfflineFixture();
+    const targetPath = mode === "read" ? thread0Path : nodePath;
+    const counts = new Map<string, number>();
+    let failTarget = true;
+    let failSibling = true;
+    const readHeader = vi.fn(async (path: string, max: number) => {
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+      if ((path === targetPath && failTarget) || (path === thread1Path && failSibling)) {
+        throw new Error("Protected data is unavailable.");
+      }
+      const bytes = new TextEncoder().encode(fs.text(path)!);
+      return { prefix: bytes.subarray(0, max), size: bytes.length };
+    });
+    const storage = fileCheckpointStorage(fs, directory, signedIn("login"), { readHeader });
+    const cache = createPersonalStreamCache(storage);
+    expect(await cache.latestShell(deploymentId)).toMatchObject({ kind: "shell" });
+    expect(await cache.load({ ...identity, scopeKey: "tabs" })).toMatchObject({ kind: "tabs" });
+    expect(await cache.fence(viewer)).toBe(0);
+    expect(readHeader).toHaveBeenCalledTimes(2);
+    if (mode === "read") {
+      await expect(cache.load({ ...identity, scopeKey })).rejects.toThrow("could not be read");
+      expect(counts.get(targetPath)).toBe(2);
+      expect(counts.get(thread1Path)).toBe(1);
+    } else {
+      expect(await cache.load({ ...identity, scopeKey })).toBeNull();
+      expect(counts.get(targetPath)).toBe(2);
+      expect(counts.get(thread1Path)).toBe(2);
+    }
+    expect(await cache.latestShell(deploymentId)).toMatchObject({ kind: "shell" });
+    expect(await storage.list("shell")).toHaveLength(3);
+    expect(counts.get(targetPath)).toBe(2);
+    expect(counts.get(thread1Path)).toBe(mode === "read" ? 1 : 2);
+    failTarget = false;
+    failSibling = false;
+    expect(await cache.load({ ...identity, scopeKey })).toMatchObject({
+      kind: "detail",
+      scope: { scopeKey },
+      cursor: { afterSequence },
+    });
+    expect(await cache.load({ ...identity, scopeKey: "thread:1" })).toMatchObject({
+      kind: "detail",
+      scope: { scopeKey: "thread:1" },
+      cursor: { afterSequence: "4" },
+    });
+    expect(counts.get(targetPath)).toBe(3);
+    expect(counts.get(thread1Path)).toBe(mode === "read" ? 2 : 3);
+  },
+);

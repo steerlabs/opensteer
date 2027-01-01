@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
+import { shouldOfferDeviceApps } from "@opensteer/client/computers";
 import {
   aiAccountsSummary,
   companyRefuses,
@@ -86,9 +87,28 @@ export function ComputerSwitcher(props: ComputerSwitcherProps) {
   );
 }
 
-/** Beside the names: off while the company allows no other computers, with that in its words. */
-function ConnectComputer() {
-  const refused = companyRefuses(useOptionalShell()?.snapshot.company, "computers");
+/** Both shortcuts lead to Devices, so wait until that page can offer Add. */
+function ConnectComputer({ closeMenu }: { readonly closeMenu?: () => void }) {
+  const snapshot = useOptionalShell()?.snapshot;
+  if (!snapshot || !shouldOfferDeviceApps(snapshot)) return null;
+  const refused = companyRefuses(snapshot.company, "computers");
+  if (closeMenu) {
+    return (
+      <div className="picker__footer">
+        {refused === null ? (
+          <Link className="picker__row" onClick={closeMenu} to="/settings/devices">
+            <Icon name="plus" />
+            {connectLabel}
+          </Link>
+        ) : (
+          <AddButton className="picker__row" kind="computers">
+            <Icon name="plus" />
+            {connectLabel}
+          </AddButton>
+        )}
+      </div>
+    );
+  }
   const words = refused === null ? connectLabel : `${connectLabel}: ${refused}`;
   const shared = {
     "aria-label": words,
@@ -146,7 +166,6 @@ function ComputerMenu({
 }: ComputerSwitcherProps & { readonly listed: readonly ListedComputer[] }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const refused = companyRefuses(useOptionalShell()?.snapshot.company, "computers");
   const anchorRef = useRef<HTMLButtonElement | null>(null);
   const selected = listed.find(({ computer }) => computer.id === selectedId) ?? listed[0]!;
   const waiting = listed.filter((entry) => entry !== selected && entry.accounts.attention).length;
@@ -244,19 +263,7 @@ function ComputerMenu({
               </p>
             ) : null}
           </div>
-          <div className="picker__footer">
-            {refused === null ? (
-              <Link className="picker__row" onClick={close} to="/settings/devices">
-                <Icon name="plus" />
-                {connectLabel}
-              </Link>
-            ) : (
-              <AddButton className="picker__row" kind="computers">
-                <Icon name="plus" />
-                {connectLabel}
-              </AddButton>
-            )}
-          </div>
+          <ConnectComputer closeMenu={close} />
         </Popover>
       ) : null}
     </div>

@@ -30,7 +30,15 @@ import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
 import { clearLocalDraftsAndSetup } from "./places/place-account.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
-import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
+import {
+  composerField,
+  pressKey,
+  rewrite,
+  textareaView,
+  typeInto,
+} from "./composer-editor.test-support.js";
+import * as resizeObserver from "@opensteer/shared/resizeObserver";
+import * as textWidth from "./text-width.js";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
 import { loadTheRest } from "./later.js";
 
@@ -212,6 +220,116 @@ it("keeps a reply tapped before sign-in changed in the draft", async () => {
     release.resolve();
     restorePause?.();
     connection.mockRestore();
+  }
+});
+
+it("skips fitting while typing on a second line and resumes when the newline goes", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  const threadId = createId("thread");
+  const render = (toolbar: string) =>
+    act(async () =>
+      root.render(
+        <MemoryRouter>
+          <InputSurface
+            disabled={false}
+            footerExtras={<span>{toolbar}</span>}
+            placeholder="Reply…"
+            running={false}
+            threadId={threadId}
+            variant="conversation"
+          />
+        </MemoryRouter>,
+      ),
+    );
+  const resize = vi.spyOn(resizeObserver, "observeResize");
+  let letter = 10;
+  const measure = vi
+    .spyOn(textWidth, "textWidth")
+    .mockImplementation((_, text) => text.length * letter);
+  const originalFonts = document.fonts;
+  const fonts = originalFonts ?? new EventTarget();
+  if (!originalFonts)
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  let mutations = 0;
+  const observer = new MutationObserver((records) => {
+    mutations += records.length;
+  });
+  try {
+    await render("AI");
+    const field = textareaView(composerField(node));
+    const line = node.querySelector<HTMLElement>(".composer__entry")!;
+    const row = line.querySelector<HTMLElement>("[data-fold-row]")!;
+    const gauge = line.querySelector(".fold-to-fit__gauge");
+    const fit = resize.mock.calls.find(([elements]) => elements[0] === gauge)![1];
+    const folded = () => field.element.hasAttribute("data-folded");
+    let width = 300;
+    const lineWidth = vi.fn(() => width);
+    const rowWidth = vi.fn(() => width);
+    const scrollWidth = vi.fn(() => {
+      const min = field.element.style.minWidth;
+      const room = min === "100%" ? width : Number.parseFloat(min) || 0;
+      return room + row.textContent!.length * 20;
+    });
+    Object.defineProperty(line, "clientWidth", { get: lineWidth });
+    Object.defineProperty(row, "clientWidth", { get: rowWidth });
+    Object.defineProperty(row, "scrollWidth", { get: scrollWidth });
+    observer.observe(field.element, { attributeFilter: ["data-fold-text"] });
+    expect(field.element.dataset.foldText).toBe("Reply…");
+    await act(async () => rewrite(field.element, "a\nb"));
+    expect(folded()).toBe(true);
+    expect(node.querySelector('[aria-label="Send message"]')).not.toBeNull();
+    expect(mutations).toBe(1);
+    expect(lineWidth).toHaveBeenCalled();
+
+    mutations = 0;
+    lineWidth.mockClear();
+    rowWidth.mockClear();
+    scrollWidth.mockClear();
+    // Separate commits and observer deliveries, with no resize or change to the toolbar.
+    for (const character of "0123456789") {
+      await act(async () => typeInto(field.element, character));
+    }
+    expect(field.value).toBe("a\nb0123456789");
+    expect(field.selectionStart).toBe(field.value.length);
+    expect(folded()).toBe(true);
+    const typing = {
+      mutations,
+      line: lineWidth.mock.calls.length,
+      row: rowWidth.mock.calls.length,
+      scroll: scrollWidth.mock.calls.length,
+    };
+
+    field.setSelectionRange(2, 2);
+    await act(async () => {
+      pressKey(field.element, "Backspace");
+    });
+    expect(field.element.dataset.foldText).toBe("ab0123456789");
+    expect(folded()).toBe(false);
+    const long = "w".repeat(32);
+    await act(async () => rewrite(field.element, long));
+    expect(field.element.dataset.foldText).toBe(long);
+    expect(folded()).toBe(true);
+    width = 400;
+    fit();
+    expect(folded()).toBe(false);
+    letter = 12;
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(folded()).toBe(true);
+    await act(async () => rewrite(field.element, "[File](/tmp/a.ts)"));
+    expect(field.element.dataset.foldText).toBe("File  ");
+    expect(folded()).toBe(false);
+    await render("A much longer model");
+    expect(folded()).toBe(true);
+    await act(async () => rewrite(field.element, ""));
+    expect(field.element.dataset.foldText).toBe("Reply…");
+    expect(typing).toEqual({ mutations: 0, line: 0, row: 0, scroll: 0 });
+  } finally {
+    observer.disconnect();
+    resize.mockRestore();
+    measure.mockRestore();
+    if (!originalFonts) Reflect.deleteProperty(document, "fonts");
   }
 });
 
@@ -600,11 +718,11 @@ describe("answering a question", () => {
     (shell.hostClient.dispatch.mock.calls as unknown as [{ response: unknown }][]).map(
       ([command]) => command.response,
     );
-  const type = (element: HTMLTextAreaElement, text: string) =>
+  const type = (element: HTMLTextAreaElement, text: string, init?: InputEventInit) =>
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
       setter.call(element, text);
-      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, ...init }));
     });
 
   function key(target: HTMLElement, key: string, repeat = false) {
@@ -688,6 +806,29 @@ describe("answering a question", () => {
       expect(sent()).toEqual([{ kind: "form", answers: { q: ["Tomorrow"] } }]);
     },
   );
+
+  it("lets Safari confirm a Japanese candidate and sends only the finished answer", async () => {
+    const node = mount([question([field("q", { choices: undefined })], "person.question")]);
+    const input = answerField(node);
+    // macos2-safari-japanese-convert.json: the last Enter belongs to the IME even after compositionend.
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    type(input, "日本", { data: "日本", inputType: "insertCompositionText", isComposing: true });
+    pressKey(input, "Enter", { isComposing: true, keyCode: 229 });
+    type(input, "", { inputType: "deleteCompositionText", isComposing: true });
+    type(input, "日本", { data: "日本", inputType: "insertFromComposition", isComposing: true });
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "日本" }));
+    await act(async () => {
+      pressKey(input, "Enter", { keyCode: 229 });
+    });
+    expect(sent()).toEqual([]);
+    expect(input.value).toBe("日本");
+
+    type(input, input.value + " 2027");
+    await act(async () => {
+      pressKey(input, "Enter", { keyCode: 13 });
+    });
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["日本 2027"] } }]);
+  });
 
   it("keeps held keys separate from a fresh answer", async () => {
     const node = mount([question([field("q")])]);
@@ -894,6 +1035,36 @@ describe("answering a question", () => {
     },
   );
 
+  it("matches WebKit’s mouse click to the touch that lifted, including an early touch", async () => {
+    const row = option(mount([question([field("q")])], 0), "Batches");
+    const touch = (type: string) =>
+      row.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 0, pointerType: "touch" }),
+      );
+    const lift = async () => {
+      await act(async () => {
+        touch("pointerup");
+        row.dispatchEvent(
+          new PointerEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+            pointerId: 1,
+            pointerType: "mouse",
+          }),
+        );
+      });
+    };
+
+    touch("pointerdown");
+    readCard();
+    await lift();
+    expect(sent()).toEqual([]);
+    touch("pointerdown");
+    await lift();
+    expect(sent()).toEqual([{ kind: "form", answers: { q: ["Batches"] } }]);
+  });
+
   it("keeps each early press through Shift and a second pointer", async () => {
     const row = option(mount([question([field("q")])], 0), "Batches");
     const pointer = (type: string, pointerId: number) =>
@@ -1002,6 +1173,53 @@ describe("answering a question", () => {
     await act(async () => answerButton(restored).click());
     expect(sent()).toEqual([{ kind: "form", answers: { q: ["Pine needles by East Creek"] } }]);
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it("keeps the latest answer across reload while the running list folds the question", async () => {
+    const asked = question([field("how"), field("when", { choices: undefined })]);
+    const item = { source: null, surface: deriveSurface([asked], null)! };
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const renderThread = (folded: boolean) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <RequestStack
+              composer
+              disabled={false}
+              folded={folded}
+              items={[item]}
+              onOpen={() => undefined}
+              openId={asked.id}
+              scope="thread"
+            />
+            <InputSurface
+              disabled={false}
+              placeholder="Reply…"
+              question={item}
+              running
+              threadId="thread"
+            />
+          </MemoryRouter>,
+        ),
+      );
+    renderThread(false);
+    readCard();
+    await act(async () => option(node, "Batches").click());
+    type(answerField(node), "Monday");
+    renderThread(true);
+    expect(node.querySelector(".question")).toBeNull();
+    type(answerField(node), "Tuesday");
+
+    act(() => root.unmount());
+    resetQuestionSessionsForTests();
+    const restored = mount([asked]);
+    expect(restored.textContent).toContain("Question 2 of 2");
+    expect(answerField(restored).value).toBe("Tuesday");
+    expect(sent()).toEqual([]);
+    await act(async () => answerButton(restored).click());
+    expect(sent()).toEqual([{ kind: "form", answers: { how: ["Batches"], when: ["Tuesday"] } }]);
   });
 
   it("forgets an answer the person erased", () => {

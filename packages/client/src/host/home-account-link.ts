@@ -135,8 +135,7 @@ export function homeAccountLinkView(snapshot: HomeAccountLinkSnapshot): HomeAcco
   if (status.managed)
     return {
       title: "In your Opensteer account",
-      sentence:
-        "This Cloud Computer belongs to the Opensteer account that bought it. It stays there until you delete it.",
+      sentence: "You can’t link this Cloud Computer to a different account.",
       action: null,
     };
   // Signed in is the one state a person manages, here as on a Mac: in the account means signed

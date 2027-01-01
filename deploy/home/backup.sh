@@ -36,7 +36,7 @@ restic_container() {
     mode=(create --label "org.opensteer.backup=$home_dir")
     shift
   fi
-  docker "${mode[@]}" --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
+  docker "${mode[@]}" "${docker_log_options[@]}" --user 0:0 --network "${OPENSTEER_HOME_BACKUP_NETWORK:-bridge}" \
     --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
     --security-opt no-new-privileges:true --entrypoint /bin/sh \
     "${backup_mounts[@]}" --mount "type=bind,src=$staging,dst=/snapshot" \

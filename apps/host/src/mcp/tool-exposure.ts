@@ -63,16 +63,26 @@ function utf8Bytes(value: unknown): number {
 function scoreTool(
   tool: Pick<SearchableMcpTool, "name" | "description">,
   terms: readonly string[],
-): number {
+) {
   const name = tool.name.toLowerCase();
-  const description = tool.description.toLowerCase();
+  const parts = name.replace(/^opensteer_/u, "").split("_");
+  const words = tool.description.toLowerCase().match(/[a-z0-9_]+/gu) ?? [];
   let total = 0;
+  let matched = 0;
   for (const term of terms) {
     if (term === name) total += 100;
-    else if (name.includes(term)) total += 3;
-    else if (description.includes(term)) total += 1;
+    else if (
+      parts.some((part) => part.startsWith(term)) ||
+      (term.includes("_") && name.includes(term))
+    )
+      total += 3;
+    else if (words.some((word) => word.startsWith(term) && !word.startsWith("opensteer")))
+      total += 1;
+    else continue;
+    matched++;
   }
-  return total;
+  const specific = matched === terms.length && (terms.length > 1 || terms.includes(parts.at(-1)!));
+  return { score: total, specific };
 }
 
 /**
@@ -93,7 +103,7 @@ export function searchDeferredTools(
     .filter((tool) => tool.name !== TOOL_SEARCH && tool.name !== TOOL_CALL)
     .map((tool) => {
       if (tool.name !== "opensteer_commands" || !commands.length)
-        return { tool, score: scoreTool(tool, terms) };
+        return { tool, ...scoreTool(tool, terms) };
       // Keep matching commands together under their callable tool, inside the normal budget.
       const matches = commands
         .slice(0, 5)
@@ -101,22 +111,29 @@ export function searchDeferredTools(
         .join(", ");
       return {
         tool: { ...tool, description: `Matching commands: ${matches}. ${tool.description}` },
-        score: 100 + scoreTool(tool, terms),
+        specific: false,
+        score: 100,
       };
     })
     .filter((match) => match.score > 0)
-    .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
-    .slice(0, MAX_SEARCH_RESULTS)
-    .map((match) => match.tool);
+    .sort(
+      (a, b) =>
+        Number(b.specific) - Number(a.specific) ||
+        b.score - a.score ||
+        a.tool.name.localeCompare(b.tool.name),
+    )
+    .slice(0, MAX_SEARCH_RESULTS);
 
   const results: DeferredSearchResultTool[] = [];
-  for (const tool of found) {
+  for (const { tool, specific } of found) {
+    // When a tool covers the query, keep weaker leads discoverable without paying for every schema.
+    const showSchema = specific || !found[0]?.specific || tool.name === "opensteer_commands";
     const withSchema: DeferredSearchResultTool = {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
     };
-    if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+    if (showSchema && utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
       results.push(withSchema);
       continue;
     }

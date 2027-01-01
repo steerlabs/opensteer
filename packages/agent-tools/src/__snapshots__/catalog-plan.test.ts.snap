@@ -39,7 +39,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List families, pass family for offered commands, or type for inputs and where to find IDs. Now runs directly. Ask requires approval. Person action creates a request the person completes on their own screen. Use opensteer_state for current facts.",
+    "description": "Find Opensteer changes by query or family. Omit both to list families. Pass type for inputs and ID sources. Now runs directly. Ask needs approval. Person action needs the person to finish on their device.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -120,7 +120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see. view: the person's open screens, the one they are most likely on first, each with its tab, task, visible IDs and actions. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. usage: tokens each task used in the last day and week, helpers included, under the model it ran with; dollars only where the engine states them. Use connectionId for its activity and before for the next page. During a live call, view is the calling app, with atSpeech.",
+    "description": "Read current Opensteer state by area. view: open screens, likely active first, with tab, task, visible IDs and actions. settings: owner, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id and skill switches. ui: Home source revision and interface builds. connections: connected agents and their grants. devices: devices and what each allows. access: device, app, folder and plugin rules. chats: chat accounts/chats. engines: AI accounts, sign-ins, drivers, sources, installs and updates. For model IDs pass modelPage with harnessInstanceId and optional offset. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: pending and recent decisions. activity: agent actions. problems: Home issues. usage: daily and weekly tokens by task and model, including helpers, plus reported costs. For connection activity pass connectionId and page with nextBefore as before. During a live call, view is the calling app with atSpeech.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -731,7 +731,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List the computers and phones you can see, including whether each is online, whether it can run tasks, its live memory, running tasks and power, and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Listing a computer does not grant access.",
+    "description": "List visible computers and phones, online status, task support, memory, running tasks, power and access. phoneDisplay gives controls and setup. A paired Mac appears only if visible. Listing grants no access. A Run's other-computers note lists SSH aliases and permissions to run shell commands or copy, move or transfer files.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2922,7 +2922,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Start a standalone top-level task of its own, such as one per scheduled run, independent of the caller, unlike opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "description": "Start an independent top-level task with only message as context. Never include secrets. Set mode to wait for up to timeoutMs, or use opensteer_task_wait with taskId. No automatic return.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3188,7 +3188,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns (a failed one with its failure) and recentPlaces, which may be closed by now. messages returns messages and settled questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "description": "Read task details, work, recentRuns with failures and recentPlaces. Messages and settled questions are newest first. Activity adds places, apps, settled Requests and tool previews. Read more with itemId and nextTextOffset as textOffset. Sign-in, card and computer_use calls show status only.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4034,7 +4034,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. When hasMore is true, wait again after the last message.",
+    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. If hasMore, repeat with afterMessageId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

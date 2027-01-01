@@ -3,6 +3,7 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as platform from "../../test-support/answer-file-platform.js";
+import type { CameraShot } from "./composer-camera.js";
 
 /*
  * The camera a composer opens over itself. What can go wrong: the permission's answer comes after
@@ -129,21 +130,21 @@ let container: HTMLElement;
 const onPhoto = vi.fn();
 /** Whether the panel was still there as the control was told it had closed. */
 const onClosed = vi.fn(() => lens() !== null);
-let removePlus: () => void;
+let replacePlus: (control: ReactNode) => void;
 let showSheet: (shown: boolean) => void;
 
-function Plus() {
+function Plus({ take = onPhoto }: { readonly take?: CameraShot["onPhoto"] }) {
   const open = useComposerCamera();
-  return <button aria-label="Camera" onClick={() => open({ onClosed, onPhoto })} />;
+  return <button aria-label="Camera" onClick={() => open({ onClosed, onPhoto: take })} />;
 }
 function Pane() {
-  const [plus, setPlus] = useState(true);
+  const [plus, setPlus] = useState<ReactNode>(<Plus />);
   const [sheet, setSheet] = useState(false);
-  removePlus = () => setPlus(false);
+  replacePlus = setPlus;
   showSheet = setSheet;
   return (
     <ComposerCameraLayer place={(panel) => panel} tabDock={false}>
-      {plus ? <Plus /> : null}
+      {plus}
       <Modal visible={sheet} />
     </ComposerCameraLayer>
   );
@@ -203,6 +204,28 @@ it("drops a photo that lands after the panel was closed", async () => {
   );
 });
 
+it("sends the photo to the answer even after a Camera retry in the message box it replaced", async () => {
+  const opening = Promise.withResolvers<"granted">();
+  vi.spyOn(await import("./camera-panel.js"), "askForCamera").mockReturnValueOnce(opening.promise);
+  await press("Camera");
+  await press("Camera");
+  expect(lens()).toBeNull();
+
+  // A question replaces the message box before its camera has opened.
+  const onAnswerPhoto = vi.fn();
+  await act(async () => replacePlus(<Plus key="answer" take={onAnswerPhoto} />));
+  await press("Camera");
+  await act(async () => opening.resolve("granted"));
+  expect(lens()).not.toBeNull();
+  await act(async () => world.camera!.onCameraReady());
+  await press("Take photo");
+  await act(async () => world.photo!.resolve("file:///cache/answer.jpg"));
+  expect(onPhoto).not.toHaveBeenCalled();
+  expect(onAnswerPhoto).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ uri: "file:///cache/answer.jpg" }),
+  );
+});
+
 it("goes with Back, the app leaving the screen, another screen, a sheet or the task list over it and the control that opened it", async () => {
   const ways: readonly (() => Promise<unknown>)[] = [
     () => act(async () => void [...world.back].at(-1)!()),
@@ -225,7 +248,7 @@ it("goes with Back, the app leaving the screen, another screen, a sheet or the t
       expect(lens()).toBeNull();
       await act(async () => showSheet(false));
     },
-    () => act(async () => removePlus()),
+    () => act(async () => replacePlus(null)),
   ];
   for (const leave of ways) {
     await press("Camera");

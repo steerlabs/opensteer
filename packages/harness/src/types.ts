@@ -580,6 +580,8 @@ export interface HarnessSession {
    * Absent means the session owns its process.
    */
   readonly engineProcess?: "own" | "shared";
+  /** The shared process needs its idle sessions back. Active Runs and background work keep it. */
+  readonly engineDraining?: AbortSignal | undefined;
   /**
    * Ends ONLY the shared engine process this session ran on when its stop
    * could not prove its work gone. Resolves only once that process has exited.

@@ -31,13 +31,12 @@ import { conversationPath, useMinuteClock } from "../../ui-utils.js";
 import {
   automationArchiveNotice,
   automationPauseNotice,
+  automationRunTime,
   automationShape,
-  prunedOutputNotice,
   reminderNeedsRepair,
   reminderTimeHelp,
   reminderTimePassed,
   runOutcome,
-  runOutput,
   showRunNow,
   runControl,
   describeEvent,
@@ -128,7 +127,7 @@ function BackToAutomations() {
 
 function AutomationView({
   client,
-  schedule: { definition: detail, item: summary },
+  schedule: { definition: detail, item: summary, occurrences },
   machine,
   now,
 }: {
@@ -480,7 +479,8 @@ function AutomationView({
 
       {shape === "watch" ? null : (
         <RecentRuns
-          detail={detail}
+          occurrences={occurrences}
+          downstreamRunsTruncated={detail.downstreamRunsTruncated}
           disabled={pending || archived}
           now={now}
           onCancel={(occurrence) => void cancelRun(occurrence)}
@@ -1074,12 +1074,14 @@ function convertLocalDateTime(edit: TimeEdit, toZone: string): TimeEdit | null {
  * folded under each run for whoever wants it.
  */
 function RecentRuns({
-  detail,
+  occurrences,
+  downstreamRunsTruncated,
   disabled,
   now,
   onCancel,
 }: {
-  readonly detail: TriggerDetail;
+  readonly occurrences: ScheduleDetail["occurrences"];
+  readonly downstreamRunsTruncated: boolean;
   readonly disabled: boolean;
   readonly now: number;
   readonly onCancel: (occurrence: TriggerOccurrence) => void;
@@ -1089,19 +1091,19 @@ function RecentRuns({
       <h2 className="automations-group__title" id="automation-runs">
         Recent runs
       </h2>
+      {downstreamRunsTruncated ? (
+        <p className="automations-group__hint">Some task results aren’t listed.</p>
+      ) : null}
       <div className="automations-list">
-        {detail.occurrences.length === 0 ? (
+        {occurrences.length === 0 ? (
           <p className="automations-list__empty">It hasn’t run yet.</p>
         ) : (
-          detail.occurrences.map((occurrence) => (
+          occurrences.map((run) => (
             <RunRow
               disabled={disabled}
-              downstream={detail.downstreamRuns.filter(
-                ({ occurrenceId }) => occurrenceId === occurrence.id,
-              )}
-              key={occurrence.id}
+              key={run.occurrence.id}
               now={now}
-              occurrence={occurrence}
+              run={run}
               onCancel={onCancel}
             />
           ))
@@ -1122,23 +1124,21 @@ const runGlyph = {
 
 function RunRow({
   disabled,
-  downstream,
   now,
-  occurrence,
+  run,
   onCancel,
 }: {
   readonly disabled: boolean;
-  readonly downstream: TriggerDetail["downstreamRuns"];
   readonly now: number;
-  readonly occurrence: TriggerOccurrence;
+  readonly run: ScheduleDetail["occurrences"][number];
   readonly onCancel: (occurrence: TriggerOccurrence) => void;
 }) {
-  const { snapshot } = useShell();
+  const { occurrence, outcome, output, replies } = run;
   const glyph = runGlyph[occurrence.status];
+  const { at, when, due } = automationRunTime(occurrence, now);
   const control = runControl(occurrence);
-  const reply = downstream[0];
-  const error = triggerOccurrenceErrorMessage(occurrence.error)?.trim().split("\n", 1)[0] || null;
-  const output = runOutput(occurrence);
+  const reply = replies.length === 1 ? replies[0] : undefined;
+  const error = run.error?.trim().split("\n", 1)[0] || null;
   return (
     <div className="automation-run">
       <span className={`automation-run__glyph automation-run__glyph--${glyph.tone}`}>
@@ -1146,21 +1146,16 @@ function RunRow({
       </span>
       <div className="automation-run__body">
         <span className="automation-run__head">
-          <time dateTime={occurrence.createdAt} title={formatFullMoment(occurrence.createdAt)}>
-            {formatMoment(occurrence.createdAt, now)}
+          <time dateTime={at} title={formatFullMoment(at)}>
+            {when}
           </time>
+          {due ? <span className="automation-run__source">{due}</span> : null}
           {occurrence.event.source.kind === "manual" ? (
             <span className="automation-run__source">Manual run</span>
           ) : null}
         </span>
         <span className="automation-run__outcome">
-          {runOutcome(
-            occurrence,
-            reply ? conversationName(reply.threadTitle) : null,
-            reply?.run.status ?? null,
-            now,
-            snapshot.environments,
-          )}
+          {outcome}
           {error ? (
             occurrence.status === "canceled" ? (
               <span>{error}</span>
@@ -1169,8 +1164,19 @@ function RunRow({
             )
           ) : null}
         </span>
+        {replies.length > 1
+          ? replies.map((task) => (
+              <AreaLink
+                className="automation-run__reply"
+                key={task.run.id}
+                to={conversationPath(task.run.threadId, task.run.seedInputId)}
+              >
+                {task.outcome}
+              </AreaLink>
+            ))
+          : null}
         {occurrence.outputPrunedAt ? (
-          <span className="automation-run__outcome">{prunedOutputNotice}</span>
+          <span className="automation-run__outcome">{output}</span>
         ) : output ? (
           <details className="automation-run__output">
             <summary>Output</summary>

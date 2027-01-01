@@ -92,7 +92,11 @@ import {
 } from "@opensteer/client/host";
 import { AnswerField, QuestionBody, untitledQuestion } from "./question-answer.js";
 import { SentenceText } from "../ui/address-text.js";
-import { useAnswersInComposer, useQuestionSessionKey } from "./question-session.js";
+import {
+  useAnswersInComposer,
+  useQuestionDraft,
+  useQuestionSessionKey,
+} from "./question-session.js";
 import { ComposerNotice, ComposerNoticeArea } from "./composer-notices.js";
 
 export function InputSurface({
@@ -104,6 +108,7 @@ export function InputSurface({
   voiceHidden = false,
   disabled,
   files = null,
+  focusAfterEdit = false,
   readOnly = false,
   footerExtras,
   execution = null,
@@ -146,6 +151,7 @@ export function InputSurface({
   lastMessage?: (() => string | null) | undefined;
   /** See `Composer`'s `inputRef`. */
   inputRef?: React.RefObject<HTMLElement | null> | undefined;
+  focusAfterEdit?: boolean;
   /** Escape in the field: back to the open request's answers, when one is docked. */
   onEscape?: (() => void) | undefined;
   onStop?: (() => Promise<void>) | undefined;
@@ -367,6 +373,7 @@ export function InputSurface({
             disabled={false}
             readOnly={readOnly}
             footerExtras={footerExtras}
+            focusAfterEdit={focusAfterEdit}
             inputRef={inputRef}
             onEscape={
               onEscape ??
@@ -781,6 +788,9 @@ function RequestRow({
 }) {
   const { hostClient } = useShell();
   const { request } = item.surface;
+  // Folding unmounts QuestionBody, but the composer still takes edits to the answer.
+  const questionKey = useQuestionSessionKey(item.surface.textRole === "answer" ? request : null);
+  useQuestionDraft(request, questionKey);
   const asker = useRequestAsker(hostClient, request);
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);

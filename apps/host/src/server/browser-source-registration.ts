@@ -1,5 +1,10 @@
 import { protocolRoute } from "@opensteer/shared/browserCookies";
-import { OpensteerError, isLoopbackHostname, type UserId } from "@opensteer/core";
+import {
+  OpensteerError,
+  isLoopbackHostname,
+  raisedBeforeEffect,
+  type UserId,
+} from "@opensteer/core";
 import {
   BrowserSourcePairChallengeResultSchema,
   BrowserSourcePairResultSchema,
@@ -163,18 +168,26 @@ export async function handleBrowserSourceCommand(
         deploymentId: options.authority.document.deploymentId,
       });
       return { type: command.type };
-    case "browser.session.sign-in":
+    case "browser.session.sign-in": {
+      const { database } = options;
+      const readmit = proposal?.readmit;
+      if (proposal && (!readmit || !database))
+        throw raisedBeforeEffect(
+          new OpensteerError({ code: "forbidden", message: "Cannot verify this proposal." }),
+        );
       return {
         type: command.type,
         outcome: await options.service.sessionSignIn({
           idempotencyKey: command.idempotencyKey,
           ownerId,
           ...(command.surfaceId ? { surfaceId: command.surfaceId } : {}),
+          ...(readmit && database ? { readmitProposal: () => readmit(database) } : {}),
           sessionId: command.sessionId,
           sourceId: command.sourceId,
           url: command.url,
         }),
       };
+    }
     case "browser.sign-in.respond": {
       if (command.expectedRevision === undefined)
         throw new OpensteerError({

@@ -24,7 +24,7 @@ const waitMs = 240_000;
 const slow = "Acme AI takes long to answer. Work on it waits.";
 const unreachable = "Acme AI can't be reached from this computer right now.";
 
-async function startCompany(gateway: { readonly baseUrl: string }) {
+async function startCompany(gateway: { readonly baseUrl: string }, ...engineArguments: string[]) {
   const stack = await startPersonalVertical({
     catalogTimeoutMs: waitMs,
     databaseUrl: databaseUrl!,
@@ -39,7 +39,13 @@ async function startCompany(gateway: { readonly baseUrl: string }) {
       registry.registerDriver(
         new CodexHarnessDriver({
           launch: {
-            arguments: [fakeCodex, "--scenario=vertical", "--unique-threads", "--unique-turns"],
+            arguments: [
+              fakeCodex,
+              "--scenario=vertical",
+              "--unique-threads",
+              "--unique-turns",
+              ...engineArguments,
+            ],
             executable: process.execPath,
           },
         }),
@@ -63,6 +69,7 @@ async function startCompany(gateway: { readonly baseUrl: string }) {
     vi.waitFor(read, { interval: 100, timeout: waitMs });
   return {
     account,
+    database: store.database,
     restartRunner: () => stack.restartRunner(),
     eventually,
     apply: (key: string, { baseUrl } = gateway) =>
@@ -120,6 +127,35 @@ const completed = { failure: null, status: "completed" };
 
 // Without a database there is no Home to run.
 (databaseUrl ? describe : describe.skip)("A company's gateway that takes its time", () => {
+  it("records a company key refused during a Run without asking the person to sign in", async () => {
+    const gateway = await startGateway("sk-first", "gpt-5.6-sol");
+    onTestFinished(() => gateway.close());
+    const company = await startCompany(gateway, "--refuse-key");
+    company.apply("sk-first");
+    await company.ready();
+    const { runId, threadId } = await company.start("Start the task");
+    const run = await company.ended(runId);
+    expect(run.failure).toMatchObject({ code: "invalid_api_key" });
+    await vi.waitFor(
+      async () => {
+        const row = await company.database
+          .selectFrom("harnessInstances")
+          .select("authRefusedRunId")
+          .where("id", "=", run.harnessInstanceId)
+          .executeTakeFirstOrThrow();
+        expect(row.authRefusedRunId).toBe(runId);
+      },
+      { timeout: 5000 },
+    );
+    expect(
+      await company.database
+        .selectFrom("requests")
+        .select("id")
+        .where("originatingThreadId", "=", threadId)
+        .execute(),
+    ).toEqual([]);
+  }, 60_000);
+
   it("keeps work waiting for a new key, after a new start and at a new address", async () => {
     const gateway = await startGateway("sk-first", "gpt-5.6-sol");
     onTestFinished(() => gateway.close());

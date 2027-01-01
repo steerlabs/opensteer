@@ -9,7 +9,7 @@ import { assertMessageLogin, enqueueDraft, hostMessageOutbox } from "@opensteer/
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { clientIssue, feedbackActions } from "@opensteer/client/feedback";
 import type { ActionLineValue } from "../ui/action-line.js";
-import { issueLine, useScreenAction } from "../ui/client-feedback.js";
+import { issueLine, unsavedDraftNotice, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import { AttachMenu } from "./attach-menu.js";
@@ -317,7 +317,7 @@ export const Composer = memo(function Composer(props: {
   }, [reconcileStop, stopEvidence, stopUnconfirmed]);
   const [draftFailure, setDraftFailure] = useState<string | null>(null);
   const draftNotice = drafts.readDraftUnsaved(deploymentId, userId, threadId)
-    ? "This draft could not be saved on this phone."
+    ? unsavedDraftNotice(text, "This draft could not be saved on this phone.")
     : draftFailure;
   const input = useRef<ComposerEditorHandle>(null);
   const tabDock = useComposerTabDock();

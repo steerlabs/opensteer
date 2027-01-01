@@ -18,6 +18,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
+  classifyHomeAuthFailure,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
   ModelSelectionSchema,
@@ -268,12 +269,37 @@ describe("Claude Agent SDK harness", () => {
     expect(result.detail).toMatch(/Claude sign-in could not/u);
   });
 
+  it.each([
+    ["Your plan does not include Claude Code", /plan.*Claude Code.*another account/iu],
+    ["Authorization code expired", /code expired.*try again/iu],
+    ["oauth_org_not_allowed", /organization.*another account/iu],
+  ] as const)("explains a failed Claude login: %s", async (reason, guidance) => {
+    const directory = await temporaryDirectory();
+    const authentication = fakeAuthentication({
+      output: ["visit https://claude.com/oauth\n", `Error: ${reason}\n`],
+    });
+    const started = await authenticationDriver(authentication).authenticate({
+      config: {},
+      environment: {},
+      providerState: testProviderState(directory, "ambient"),
+      signal: new AbortController().signal,
+      sourceId: "anthropic",
+      workingDirectory: directory,
+    });
+    if (started.status !== "pending") throw new Error("Expected pending Claude sign-in");
+    authentication.exit(1);
+    await expect(started.result).resolves.toMatchObject({
+      status: "failed",
+      detail: expect.stringMatching(guidance),
+    });
+  });
+
   it("keeps a redacted tail of the CLI output in a failed sign-in", async () => {
     const directory = await temporaryDirectory();
     const authentication = fakeAuthentication({
       output: [
         "visit https://claude.com/oauth\n",
-        "error: oauth_org_not_allowed using os_secret_relay and key deployment-secret\n",
+        "error: unexpected_login_error using os_secret_relay and key deployment-secret\n",
       ],
     });
     const started = await authenticationDriver(authentication).authenticate({
@@ -290,7 +316,7 @@ describe("Claude Agent SDK harness", () => {
     const result = await started.result;
     if (result.status !== "failed") throw new Error("Expected a failed Claude sign-in");
     expect(result.detail).toContain("exit 7");
-    expect(result.detail).toContain("oauth_org_not_allowed");
+    expect(result.detail).toContain("unexpected_login_error");
     expect(result.detail).not.toContain("os_secret_relay");
     expect(result.detail).not.toContain("deployment-secret");
     expect(result.detail.length).toBeLessThanOrEqual(500);
@@ -396,7 +422,7 @@ describe("Claude Agent SDK harness", () => {
       sdk: new FakeSdk(() => scriptedQuery([]), models, null),
     }).inspect({ ...inspection, config: {} });
     expect(signedOut).toMatchObject({
-      detail: "Sign in to Claude Code on this Runner before using the Claude engine",
+      detail: "Sign in with an account that includes Claude Code.",
       status: "authentication-required",
     });
 
@@ -408,7 +434,7 @@ describe("Claude Agent SDK harness", () => {
       }),
     }).inspect({ ...inspection, config: {} });
     expect(noSubscription).toMatchObject({
-      detail: "Sign in to Claude Code on this Runner before using the Claude engine",
+      detail: "Sign in with an account that includes Claude Code.",
       status: "authentication-required",
     });
 
@@ -2271,6 +2297,70 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it("keeps repeated AskUserQuestion prompts distinct on the card and in Claude's answers", async () => {
+    const options = [
+      { label: "Morning", description: "Before lunch" },
+      { label: "Evening", description: "After dinner" },
+    ];
+    const questions = ["Friday", "Saturday", "Saturday", "Friday"].map((header, index) => ({
+      header,
+      multiSelect: index === 1,
+      options,
+      question: index === 3 ? "Friday: When should we start?" : "When should we start?",
+    }));
+    let result: PermissionResult | null | undefined;
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const sessionId = providerSessionId(parameters.options);
+        yield initMessage(sessionId);
+        result = await parameters.options.canUseTool?.(
+          "AskUserQuestion",
+          { questions },
+          { requestId: "times", signal: new AbortController().signal, toolUseID: "ask-times" },
+        );
+        yield successMessage(sessionId, "Done.");
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    const running = send(session, "Plan a workshop");
+    const { data } = await observer.waitFor("request.opened");
+    const form = data.request.presentation;
+    if (form.kind !== "form") throw new Error("Expected form request");
+    const prompts = form.fields.map((field) => field.prompt);
+    await session.resolveRequest(data.request.id, {
+      kind: "form",
+      answers: {
+        question_1: ["Morning"],
+        question_2: ["Morning", "Evening"],
+        question_3: ["Evening"],
+        question_4: ["Noon"],
+      },
+    });
+    await running;
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+
+    expect(new Set(prompts).size).toBe(4);
+    expect(prompts[0]).toContain("Friday");
+    expect(prompts[1]).toContain("Saturday");
+    expect(prompts[2]).toContain("Saturday");
+    expect(prompts[3]).toBe("Friday: When should we start?");
+    expect(result).toEqual({
+      behavior: "allow",
+      updatedInput: {
+        questions: questions.map((q, index) => ({ ...q, question: prompts[index] })),
+        answers: {
+          [prompts[0]!]: "Morning",
+          [prompts[1]!]: "Morning, Evening",
+          [prompts[2]!]: "Evening",
+          [prompts[3]!]: "Noon",
+        },
+      },
+    });
+  });
+
   it("accepts up to four questions in AskUserQuestion", async () => {
     let permissionResult: PermissionResult | null | undefined;
     const sdk = new FakeSdk((parameters) =>
@@ -3167,6 +3257,164 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  describe.each(["sign-in", "key"])("Claude account recovery with a %s", (credential) => {
+    const key = credential === "key";
+    const replaceKey = /API key.*another key.*send/iu;
+    const actions = {
+      refused: key ? replaceKey : /sign in to Claude again/iu,
+      plan: key ? replaceKey : /plan.*ended.*another account/iu,
+      organization: key ? replaceKey : /organization.*another account/iu,
+    };
+    it.each([
+      ...[
+        "connect ETIMEDOUT",
+        "connect ENETUNREACH",
+        "request timed out",
+        "fetch failed",
+        "network error",
+        "503 Service Unavailable",
+      ].map(
+        (cause) =>
+          [
+            "authentication_failed",
+            undefined,
+            `Failed to refresh OAuth token: ${cause}`,
+            /try again/iu,
+            true,
+          ] as const,
+      ),
+      [
+        "authentication_failed",
+        undefined,
+        "Your OAuth session has expired due to inactivity timeout. Please log in again.",
+        "refused",
+        false,
+      ],
+      [
+        "authentication_failed",
+        401,
+        "OAuth token has expired. Please log in again.",
+        "refused",
+        false,
+      ],
+      ["authentication_failed", 401, "Invalid API key · Fix external API key", "refused", false],
+      [
+        "authentication_failed",
+        403,
+        "Your Claude subscription has expired. Sign in with an active plan.",
+        "plan",
+        false,
+      ],
+      ["oauth_org_not_allowed", 403, "Access denied", "organization", false],
+      [
+        "unknown",
+        403,
+        'API Error: 403 {"error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization."}}',
+        "organization",
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"forbidden","message":"Your organization has disabled Claude subscription access."}}',
+        "organization",
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"permission_error","message":"Proxy: authentication required"}}',
+        /Proxy: authentication required/u,
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        "Proxy: authentication required",
+        /Proxy: authentication required/u,
+        false,
+      ],
+      [
+        "unknown",
+        403,
+        'API Error: 403 {"error":{"type":"forbidden","message":"Request not allowed"}}',
+        /Request not allowed/u,
+        false,
+      ],
+      [
+        "authentication_failed",
+        undefined,
+        "API Error: 403 Forbidden",
+        /API Error: 403 Forbidden/u,
+        false,
+      ],
+      [
+        "authentication_failed",
+        403,
+        '{"error":{"type":"model_not_found","message":"Your subscription has ended."}}',
+        /model_not_found/u,
+        false,
+      ],
+      [
+        "unknown",
+        403,
+        "OAuth authentication is currently not allowed for this organization.",
+        "organization",
+        false,
+      ],
+      [
+        "authentication_failed",
+        undefined,
+        "API Error: 503 Service unavailable",
+        /try again/iu,
+        true,
+      ],
+      [
+        "authentication_failed",
+        503,
+        "Failed to refresh OAuth token: fetch failed",
+        /try again/iu,
+        true,
+      ],
+      ["authentication_failed", 408, "authentication_error", /try again/iu, true],
+      ["authentication_failed", 503, "authentication_error", /try again/iu, true],
+      ["authentication_failed", 429, "authentication_error", /rate limit.*try again/iu, true],
+      ["server_error", undefined, "authentication_error", /try again/iu, true],
+      ["server_error", 503, "Invalid API key", /try again/iu, true],
+      ["billing_error", 429, "insufficient_quota", /billing.*credits.*send/iu, false],
+      ["model_not_found", 404, "model_not_found", /choose another model/iu, false],
+    ] as const)("handles %s (%s) %s", async (error, status, text, guidance, retryable) => {
+      const sdk = new FakeSdk((parameters) => {
+        const id = providerSessionId(parameters.options);
+        return scriptedQuery([
+          initMessage(id, { apiKeySource: key ? "ANTHROPIC_API_KEY" : "oauth" }),
+          message({ ...assistantMessage(id, [{ type: "text", text }]), error }),
+          message({ ...successMessage(id, text), is_error: true, api_error_status: status }),
+        ]);
+      });
+      const { adapter, session } = await openSession(sdk, {
+        environment: { ANTHROPIC_API_KEY: key ? "made-up" : "" },
+      });
+      const observer = observe(session.events);
+      try {
+        await send(session, "Hello");
+        const { data } = await observer.waitFor("run.failed");
+        const rejected = typeof guidance === "string";
+        const ask = rejected && !key ? "signed-out" : null;
+        expect(classifyHomeAuthFailure(data.code, data.message)).toBe(ask);
+        expect(classifyHomeAuthFailure(data.code, "")).toBe(ask);
+        if (rejected && key) expect(data.code).toBe("invalid_api_key");
+        expect(data.code).not.toBe(harnessUsageLimitFailureCode);
+        expect(data.message).toMatch(rejected ? actions[guidance] : guidance);
+        expect(data.retryable).toBe(retryable);
+        expect(data.usageLimitResetAt).toBeUndefined();
+      } finally {
+        await session.stop();
+        await adapter.close();
+      }
+    });
+  });
+
   it("preserves an authentication failure reported through an error-marked success result", async () => {
     const sdk = new FakeSdk((parameters) => {
       const sessionId = providerSessionId(parameters.options);
@@ -3206,7 +3454,7 @@ describe("Claude Agent SDK harness", () => {
         }),
       ]);
     });
-    const { adapter, session } = await openSession(sdk);
+    const { adapter, session } = await openSession(sdk, { environment: { ANTHROPIC_API_KEY: "" } });
     const observer = observe(session.events);
 
     await send(session, "Hello");
@@ -4341,6 +4589,50 @@ describe("Claude Agent SDK harness", () => {
     },
   );
 
+  it.each([null, 408, 429, 503])(
+    "keeps the provider reply when Claude stops retrying %s",
+    async (status) => {
+      const release = Promise.withResolvers<void>();
+      const sdk = new FakeSdk((parameters) =>
+        generatedQuery(async function* () {
+          const id = providerSessionId(parameters.options);
+          yield initMessage(id);
+          yield message({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 4,
+            retry_delay_ms: 0,
+            error_status: status,
+            error: "authentication_error",
+            session_id: id,
+            uuid: randomProviderUuid(),
+          });
+          await release.promise;
+        }),
+      );
+      const { adapter, session } = await openSession(sdk);
+      const observer = observe(session.events);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = send(session, "Hello");
+        await observer.waitFor("run.retry");
+        await vi.advanceTimersByTimeAsync(15 * 60_000);
+        release.resolve();
+        await run;
+        const { data } = await observer.waitFor("run.failed");
+        expect(classifyHomeAuthFailure(data.code, data.message)).toBeNull();
+        expect(data.retryable).toBe(true);
+        expect(data.message).toMatch(/try again/iu);
+      } finally {
+        release.resolve();
+        vi.useRealTimers();
+        await session.stop();
+        await adapter.close();
+      }
+    },
+  );
+
   it("surfaces Claude api_retry notices and clears them once output arrives", async () => {
     const sdk = new FakeSdk((parameters) => {
       const sessionId = providerSessionId(parameters.options);
@@ -4965,6 +5257,48 @@ describe("Claude Code sources", () => {
       detail: "No AWS credentials for Amazon Bedrock are available on this computer",
       status: "authentication-required",
     });
+  });
+
+  it.each([
+    ["503 Service Unavailable", undefined, false],
+    ["ETIMEDOUT", undefined, false],
+    ["ENETUNREACH", undefined, false],
+    ["Could not load credentials from any providers", undefined, true],
+    [
+      "ExpiredTokenException: The security token included in the request is expired",
+      undefined,
+      true,
+    ],
+    [
+      "UnrecognizedClientException: The security token included in the request is invalid.",
+      undefined,
+      true,
+    ],
+    ["ExpiredTokenException: expired", 503, false],
+    ["Could not load AWS credentials", 429, false],
+    ["Access denied", 403, false],
+    ["Access denied", 401, true],
+  ] as const)("Bedrock identity recovery for %s (%s)", async (detail, status, refused) => {
+    const directory = await temporaryDirectory();
+    const sdk = new FakeSdk(() => scriptedQuery([]), [], null);
+    const error = Object.assign(new Error(detail), { $metadata: { httpStatusCode: status } });
+    sdk.inspectModels = () => Promise.reject(error);
+    const inspection = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk }).inspect({
+      config: {},
+      environment: {},
+      providerState: testProviderState(directory, "ambient"),
+      signal: new AbortController().signal,
+      sourceId: "bedrock",
+      workingDirectory: directory,
+    });
+    if (refused) {
+      await expect(inspection).resolves.toMatchObject({
+        status: "authentication-required",
+        detail: expect.stringMatching(/AWS credentials/iu),
+      });
+    } else {
+      await expect(inspection).rejects.toBe(error);
+    }
   });
 
   it("reports a cancelled cloud inspection as cancelled, not as a missing identity", async () => {

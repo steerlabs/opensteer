@@ -1625,6 +1625,13 @@ function AssistantMessage(props: {
     true,
   );
   const body = carriesVisual(client, message) ? "" : message.body;
+  const streaming = message.streaming === true;
+  // Reopening a live task can give us only the tail. Without the opening fence a
+  // closer can start a new block, so its Copy would include the wrong lines.
+  const excerpt =
+    streaming &&
+    message.itemId !== undefined &&
+    scope?.hostClient.getThreadItemText(scope.threadId)?.get(message.itemId)?.incomplete === true;
   const { source, onFork } = useReplyHistory(message, props.run);
   return (
     // No bubble, and the full measure: an agent's turn is long markdown with
@@ -1633,7 +1640,7 @@ function AssistantMessage(props: {
     // words stay selectable, so holding them selects and its marks sit under it.
     <TranscriptRunContext.Provider value={message.runId ?? null}>
       <View style={styles.assistant}>
-        {body ? <Markdown streaming={message.streaming === true} text={body} /> : null}
+        {body ? <Markdown excerpt={excerpt} streaming={streaming} text={body} /> : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} title={message.body} />
@@ -1641,7 +1648,7 @@ function AssistantMessage(props: {
           narration line mid-trace is part of the work, and a row of marks under each one
           reads as stray glyphs in the middle of the output. What the reply used trails
           those actions on the same line, so the reply ends in one quiet row. */}
-        {message.streaming === true || !props.answer ? (
+        {streaming || !props.answer ? (
           props.used === undefined ? null : (
             <View style={styles.replyUsed}>{props.used}</View>
           )

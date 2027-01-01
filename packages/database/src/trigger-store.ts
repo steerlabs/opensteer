@@ -667,10 +667,13 @@ export class TriggerStore {
             triggerId: input.triggerId,
           })
         ).input;
+        // A handoff is marked running before it leaves Home. The send takes
+        // this same occurrence lock to stamp frameSentAt.
         const pendingScheduledQuery = transaction
           .selectFrom("triggerOccurrences")
           .where("triggerId", "=", input.triggerId)
-          .where("status", "=", "pending")
+          .where("status", "in", ["pending", "running"])
+          .where("frameSentAt", "is", null)
           .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
           .orderBy("id", "asc");
         const observedPending = mayMoveOneShot
@@ -728,17 +731,21 @@ export class TriggerStore {
         }
         const revisionId = createId("triggerRevision");
         const now = new Date();
-        if (
-          mayMoveOneShot &&
-          currentSource.kind === "schedule" &&
-          currentSource.schedule.kind === "at" &&
-          source.kind === "schedule" &&
-          source.schedule.kind === "at" &&
-          Date.parse(source.schedule.at) !== Date.parse(currentSource.schedule.at) &&
-          resumedScheduleFireAt(source.schedule, now) !== null
-        ) {
+        const previousTime = reminderTime(currentSource);
+        const nextTime = reminderTime(source);
+        const keepsReminderTime = nextTime !== null && nextTime === previousTime;
+        // The chosen time can pass while we wait for the lock. Check it
+        // before canceling any work and use the same clock when rearming.
+        if (nextTime !== null && !keepsReminderTime && nextTime <= now.getTime()) {
+          throw new OpensteerError({
+            code: "bad_request",
+            reason: "reminder-time-passed",
+            message: "That time has passed. Choose a later time.",
+          });
+        }
+        if (mayMoveOneShot && !keepsReminderTime) {
           const pendingScheduled = await pendingScheduledQuery
-            .select(["commandId", "id"])
+            .select(["commandId", "id", "status"])
             .execute();
           if (pendingScheduled.some(({ id }) => !heldOccurrences.has(id))) {
             throw new TriggerOccurrenceSetChanged(
@@ -757,9 +764,12 @@ export class TriggerStore {
               .orderBy("id", "asc")
               .forNoKeyUpdate()
               .execute();
+            for (const row of pendingScheduled) {
+              if (row.status === "running") await cancelStoppedDispatch(transaction, row.commandId);
+            }
             const canceled = await cancelPendingCommandOccurrences(
               transaction,
-              pendingScheduled,
+              pendingScheduled.filter((row) => row.status === "pending"),
               { code: "canceled_by_reschedule", message: "Moved to a new time." },
               now,
               { includeUnsentDispatched: true },
@@ -780,11 +790,10 @@ export class TriggerStore {
             triggerId: trigger.id,
           })
           .execute();
-        // A new source re-arms the clock the way a resume does: an elapsed
-        // one-shot stays elapsed. A repair also skips missed ticks, keeping
-        // a future next run (including a manual reschedule).
+        // Echoing the same reminder time must preserve a due or queued run.
+        // A repair skips missed ticks but keeps a future next run.
         const rearmed =
-          (input.source !== undefined && !keepsShortSchedule) ||
+          (input.source !== undefined && !keepsShortSchedule && !keepsReminderTime) ||
           (!current.executable && trigger.nextFireAt !== null && trigger.nextFireAt <= now)
             ? {
                 nextFireAt:
@@ -2848,7 +2857,7 @@ export class TriggerStore {
           runningOccurrence?.startedAt != null &&
           now.getTime() - runningOccurrence.startedAt.getTime() > scheduleRanLateAfterMs &&
           trigger.overrunNotifiedAt === null;
-        if (!(await pendingScheduleOccurrenceExists(transaction, trigger.id))) {
+        if (!(await scheduledOccurrenceExists(transaction, trigger.id, ["pending"]))) {
           await seam?.beforeEnqueue?.();
           const enqueued = await enqueueOccurrence(
             transaction,
@@ -3065,6 +3074,8 @@ export class TriggerStore {
       if (occurrence.status === "pending") {
         const witness = await automationHandoffWitness(transaction, trigger);
         executionGeneration += 1;
+        const startedAt = new Date();
+        const source = occurrence.event.source;
         const updated = await transaction
           .updateTable("triggerOccurrences")
           .set({
@@ -3076,8 +3087,13 @@ export class TriggerStore {
             status: "running",
             runnerBootId: input.runnerBootId,
             runnerId: input.runnerId,
-            startedAt: new Date(),
-            updatedAt: new Date(),
+            // A schedule can queue on time and wait for a sleeping computer.
+            ranLate:
+              occurrence.ranLate ||
+              (source.kind === "schedule" &&
+                startedAt.getTime() - Date.parse(source.scheduledFor) > scheduleRanLateAfterMs),
+            startedAt,
+            updatedAt: startedAt,
           })
           .where("id", "=", occurrence.id)
           .where((eb) =>
@@ -3328,7 +3344,7 @@ export class TriggerStore {
           (trigger.failingSince !== null ||
             trigger.failureNotifiedAt !== null ||
             trigger.overrunNotifiedAt !== null);
-        const finished = await oneTimeTriggerFinished(transaction, trigger, now);
+        const finished = await oneTimeTriggerFinished(transaction, trigger, occurrence.event, now);
         if (recovered || finished) {
           await transaction
             .updateTable("triggers")
@@ -4029,35 +4045,44 @@ async function pruneCompletedOccurrenceOutputs(
 /** Whether a failed Occurrence was the only run its one-shot Trigger will make. */
 async function isFinalOccurrence(
   transaction: Transaction<DatabaseSchema>,
-  occurrence: {
-    readonly event: unknown;
-    readonly revisionId: TriggerRevisionId;
-  },
+  occurrence: Pick<TriggerOccurrenceRow, "event" | "triggerId">,
 ): Promise<boolean> {
   const revision = await transaction
-    .selectFrom("triggerRevisions")
-    .select("source")
-    .where("id", "=", occurrence.revisionId)
+    .selectFrom("triggers")
+    .innerJoin("triggerRevisions", "triggerRevisions.id", "triggers.currentRevisionId")
+    .select("triggerRevisions.source")
+    .where("triggers.id", "=", occurrence.triggerId)
     .executeTakeFirst();
   return (
     revision !== undefined &&
     isFinalScheduledOccurrence({
       event: occurrence.event,
       revisionSource: revision.source,
-    })
+    }) &&
+    reminderTime(revision.source, occurrence.event) !== null
   );
+}
+
+// A rename keeps the same time. A move leaves the old result in history,
+// but it no longer describes the reminder the person is waiting for.
+function reminderTime(source: TriggerSource, event?: TriggerScriptEvent): number | null {
+  if (source.kind !== "schedule" || source.schedule.kind !== "at") return null;
+  const at = Date.parse(source.schedule.at);
+  if (event?.source.kind === "schedule" && Date.parse(event.source.scheduledFor) !== at)
+    return null;
+  return at;
 }
 
 /**
  * Whether a one-time Trigger has nothing left to do, so that a successful run
  * finishes it and a reminder that went off leaves its owner's list. An active
- * one with no fire scheduled has had its moment — the scheduler claimed it, or
- * it passed before the Trigger was resumed; a paused one has nothing left once
- * its moment has passed.
+ * one can have no next fire because the reminder is already queued behind
+ * a manual run or a firing from before the reminder was moved.
  */
 async function oneTimeTriggerFinished(
   transaction: Transaction<DatabaseSchema>,
   trigger: TriggerRow,
+  event: TriggerScriptEvent,
   now: Date,
 ): Promise<boolean> {
   if (trigger.kind !== "schedule" || trigger.status === "archived" || trigger.nextFireAt) {
@@ -4069,11 +4094,11 @@ async function oneTimeTriggerFinished(
     .where("id", "=", trigger.currentRevisionId)
     .executeTakeFirstOrThrow();
   if (revision.source.kind === "schedule" && revision.source.schedule.kind === "cron") return false;
-  const source = TriggerSourceSchema.parse(revision.source);
+  const at = reminderTime(TriggerSourceSchema.parse(revision.source), event);
   return (
-    source.kind === "schedule" &&
-    source.schedule.kind === "at" &&
-    (trigger.status === "active" || Date.parse(source.schedule.at) <= now.getTime())
+    at !== null &&
+    (trigger.status === "active" || at <= now.getTime()) &&
+    !(await scheduledOccurrenceExists(transaction, trigger.id, ["pending", "running"]))
   );
 }
 function schedulePayload(raw: unknown): unknown {
@@ -4256,15 +4281,16 @@ async function cancelPendingCommandOccurrences(
   }
   return canceledOccurrenceIds;
 }
-async function pendingScheduleOccurrenceExists(
+async function scheduledOccurrenceExists(
   transaction: Transaction<DatabaseSchema>,
   triggerId: TriggerId,
+  statuses: readonly ("pending" | "running")[],
 ): Promise<boolean> {
   const row = await transaction
     .selectFrom("triggerOccurrences")
     .select("id")
     .where("triggerId", "=", triggerId)
-    .where("status", "=", "pending")
+    .where("status", "in", statuses)
     .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
     .executeTakeFirst();
   return row !== undefined;

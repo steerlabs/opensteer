@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   besideSwitch,
+  cloudWords,
   mainComputerStayedLine,
   deviceWords,
   devicesScreen,
   hostsDeployment,
   mainComputerPaused,
+  shouldOfferDeviceApps,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
 import { agentBrowserOptions, removeHostSession, unwrapRpcResult } from "@opensteer/client/host";
@@ -53,10 +55,16 @@ export function DevicesSection() {
     " ",
   );
   const facts = useMainComputerFacts();
+  const offerApps = shouldOfferDeviceApps(snapshot);
+  const deviceGuidance =
+    desktopBridge === null
+      ? "You can use your Cloud Computer in this browser. You can’t add devices here right now."
+      : cloudWords("cloud.web.guest");
   const paused = mainComputerPaused(snapshot.mainComputer);
   const popUps = usePopUps();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
+  if (adding && !offerApps) setAdding(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The device whose sign-out did not happen: its confirmation says so, not the page behind it. */
@@ -134,18 +142,21 @@ export function DevicesSection() {
   return (
     <>
       <SectionHeader
+        lead={offerApps === false ? deviceGuidance : null}
         action={
-          <span className="devices__add">
-            <AddButton
-              className="btn btn--primary"
-              // A Home that takes no computer may still take a phone, and the dialog says which.
-              kind="phones"
-              onClick={() => setAdding(true)}
-            >
-              <Icon name="plus" />
-              Add
-            </AddButton>
-          </span>
+          !offerApps ? null : (
+            <span className="devices__add">
+              <AddButton
+                className="btn btn--primary"
+                // A Home that takes no computer may still take a phone, and the dialog says which.
+                kind="phones"
+                onClick={() => setAdding(true)}
+              >
+                <Icon name="plus" />
+                Add
+              </AddButton>
+            </span>
+          )
         }
         title={view.title}
       />
@@ -168,6 +179,13 @@ export function DevicesSection() {
               cloud={facts.home.kind === "cloud"}
               main={view.main}
             />
+          )}
+          {view.computers.map(({ machine, title, trafficNotice }) =>
+            trafficNotice ? (
+              <p className="settings-footnote" role="status" key={machine.id}>
+                {title} · {trafficNotice}
+              </p>
+            ) : null,
           )}
           {stayed ? (
             <p className="settings-footnote" role="status">
@@ -240,7 +258,9 @@ export function DevicesSection() {
         </details>
       ) : null}
       <SettingsError message={(failedSignOut === null ? error : null) ?? sessions.error} />
-      {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
+      {adding && offerApps ? (
+        <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} />
+      ) : null}
     </>
   );
 }

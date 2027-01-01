@@ -892,7 +892,7 @@ label.action-row input {
 
 .composer__answer {
   flex: none;
-  min-height: 32px;
+  min-height: max(32px, var(--control-height));
   padding: 0 var(--space-14);
   border: 1px solid var(--rim-accent);
   border-radius: var(--radius-full);

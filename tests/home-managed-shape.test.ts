@@ -507,6 +507,16 @@ function mergedServices(markers: readonly string[]): Record<string, Record<strin
   return merged;
 }
 
+it("rotates readable Docker logs for every Home service", () => {
+  for (const markers of [[], ["managed"], ["managed", "personal-linux", "own-browser"]]) {
+    const services = composeAvailable ? composeConfig(markers) : mergedServices(markers);
+    for (const [name, service] of Object.entries(services))
+      expect(service, name).toMatchObject({
+        logging: { driver: "json-file", options: { "max-size": "20m", "max-file": "3" } },
+      });
+  }
+});
+
 it("starts no local browser and no local browser egress on a Cloud Computer", () => {
   const managed = mergedServices(["managed"]);
   // Neither the person's profiles nor Chromium run in the VM, and nothing can leave through a
@@ -758,6 +768,38 @@ it("keeps a Cloud Computer's gateway on its own machine, with a certificate of i
   expect(read("compose.yaml").match(/\$\{OPENSTEER_HOME_BIND_IP:-0\.0\.0\.0\}:/gu)).toHaveLength(2);
 });
 
+const logOptions = "--log-driver json-file --log-opt max-size=20m --log-opt max-file=3";
+
+it("also rotates Docker logs for backups and update checks outside Compose", () => {
+  const directory = mkdtempSync(join(tmpdir(), "opensteer-home-logs-"));
+  try {
+    writeFileSync(join(directory, "images.env"), "OPENSTEER_HOME_HOST_IMAGE=example.test/host\n");
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `source "$1/common.sh"; source "$1/backup.sh"
+         docker() { echo "$*" >&2; echo migration; }
+         postgres_tool() { echo migration; }
+         staging=$2 backup_mounts=() volume_args=()
+         restic_container true
+         restic_container create true
+         same_migrations "$2"`,
+        "logs",
+        home,
+        directory,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const commands = result.stderr.trim().split("\n");
+    expect(commands).toHaveLength(3);
+    for (const command of commands) expect(command).toContain(logOptions);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("neither pulls nor checks the two browser images on a Cloud Computer, which never runs them", () => {
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-images-"));
   try {
@@ -788,6 +830,8 @@ it("neither pulls nor checks the two browser images on a Cloud Computer, which n
     expect(run(`check_release_stamps "${directory}/images.env"`).status).toBe(0);
     expect(run(`install_sandbox_policies "${directory}"`).status).toBe(0);
     const calls = readFileSync(log, "utf8");
+    for (const command of calls.split("\n").filter((line) => line.startsWith("docker run ")))
+      expect(command).toContain(logOptions);
     expect(calls).toContain("compose pull --quiet postgres host gateway runner channel-runtime\n");
     expect(calls).not.toMatch(/browser-(runtime|egress)@sha256/u);
     expect(calls).toContain("runner@sha256");

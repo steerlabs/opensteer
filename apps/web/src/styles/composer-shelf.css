@@ -717,3 +717,25 @@
     inset: -10px;
   }
 }
+
+/* A finger-sized Remove would cover the centre of the preview. Put it beside the photo. */
+@media (pointer: coarse) {
+  .shelf-piece--image {
+    width: auto;
+  }
+
+  .shelf-piece__frame {
+    position: relative;
+    width: var(--shelf-tile);
+    height: 100%;
+  }
+
+  .shelf-piece__badge {
+    position: static;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+  }
+}

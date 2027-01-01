@@ -19,7 +19,9 @@ import {
   fileMention,
   FileNotTaken,
   fileNotTakenText,
+  homeFailureText,
   mutationIdempotencyKey,
+  attachmentDiskFullMessage,
   attachmentReservationExpiry,
   isAttachmentReservationStale,
   stageAttachment,
@@ -503,10 +505,18 @@ class StagedFiles {
           const failure = classifyClientFailure(error);
           if (this.#interrupted(localId, record, revision, failure)) return;
           this.#patch(localId, {
-            error: uploadFailure(),
+            error:
+              error instanceof UploadPreparationError
+                ? error.message
+                : failure.reason === "disk-full"
+                  ? attachmentDiskFullMessage
+                  : homeFailureText(error, uploadFailure()),
             retryable:
               !(error instanceof UploadPreparationError) &&
-              (failure.provenance !== "host" || failure.retryable || failure.code === "not_found"),
+              (failure.provenance !== "host" ||
+                failure.retryable ||
+                failure.reason === "disk-full" ||
+                failure.code === "not_found"),
             status: "failed",
           });
         },
@@ -530,7 +540,7 @@ class StagedFiles {
         onProgress: (progress) => this.#patch(localId, { progress }),
         place,
         signal,
-        uploadId: broughtFileId(JSON.stringify([this.#scope, place]), file),
+        uploadId: await broughtFileId(JSON.stringify([this.#scope, place]), file, signal),
       });
       if (signal.aborted) return;
       record.controller = null;

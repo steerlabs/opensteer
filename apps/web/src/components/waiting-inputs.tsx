@@ -1,3 +1,4 @@
+import { presentClientIssue } from "@opensteer/client/feedback";
 import { InlineFailure } from "./notice.js";
 import { classifyClientFailure, type ClientScope } from "@opensteer/client/connections";
 import { hostMessageOutbox } from "@opensteer/client/host";
@@ -16,7 +17,9 @@ import {
   addWaitingDraftFiles,
   followWaitingDraft,
   hydrateWaitingDraft,
+  isSettledInputMutationError,
   messageAuthorName,
+  messageTooLong,
   mutationIdempotencyKey,
   openWaitingDraft,
   reloadWaitingDraft,
@@ -221,7 +224,7 @@ export const WaitingInputs = memo(function WaitingInputs({
  * taken, it changed elsewhere, the save failed, or words sent as a new
  * message went unanswered.
  */
-type EditNotice = "taken" | "changed" | "failed" | "unconfirmed";
+type EditNotice = "taken" | "changed" | "failed" | "save-unconfirmed" | "unconfirmed" | "too-long";
 
 /** One opening of the editor on this device: its lease, and what it has under way. */
 interface EditSession {
@@ -273,7 +276,7 @@ function useInPlaceEdit(
   const returnFocus = useRef(false);
   const row = useRef<HTMLLIElement | null>(null);
   const draft =
-    kept && input && !gone && !saving
+    kept && input && !gone && !saving && notice !== "save-unconfirmed"
       ? followWaitingDraft(kept, {
           content: [{ type: "text", text: input.entry.body }, ...(input.entry.attachments ?? [])],
           revision: input.revision,
@@ -384,16 +387,20 @@ function useInPlaceEdit(
     if (!draft || !editor) return draft;
     const now = await editor.flushPendingInput(editor.readSnapshot().generation).catch(() => null);
     if (now?.composing) return null;
-    return addWaitingDraftFiles(
-      now && now.text !== draft.text ? setWaitingDraftText(draft, now.text) : draft,
+    return now && now.text !== draft.text ? setWaitingDraftText(draft, now.text) : draft;
+  };
+
+  // New uploads stay in the tray through a failed save. Include them only in the outgoing content.
+  const withFiles = (current: WaitingDraft) =>
+    addWaitingDraftFiles(
+      current,
       added.items.flatMap((item) => (item.part ? [item.part] : [])),
     );
-  };
 
   /** Saves the edit in place; an unchanged one just ends. Resolves to the version now waiting. */
   const save = async (): Promise<number | null> => {
     const held = session.current;
-    if (!input || !held || !draft || held.saving) return null;
+    if (!input || !held || !draft || held.saving || held.sending) return null;
     if (draft.loading) {
       // The lease never opened: take it again; the field stays locked until its body arrives.
       if (notice === "failed") {
@@ -404,14 +411,21 @@ function useInPlaceEdit(
       return null;
     }
     held.saving = true;
-    const current = await typed();
+    // A retry checks the attempted edit. Reading the field again could turn
+    // an undo into an unchanged draft and close it without asking the Home.
+    const current = notice === "save-unconfirmed" ? draft : await typed();
     held.saving = false;
     if (!current || uploading || session.current !== held) return null;
-    const plan = waitingDraftSave(current);
+    const plan = waitingDraftSave(withFiles(current));
     if (plan === null) return null;
     if (plan.kind === "unchanged") {
       finish(held);
       return plan.revision;
+    }
+    if (messageTooLong(plan.content)) {
+      setKept(current);
+      setNotice("too-long");
+      return null;
     }
     held.saving = true;
     setSaving(true);
@@ -433,7 +447,13 @@ function useInPlaceEdit(
       if (held.closed) release(held);
       else if (session.current === held) {
         setSaving(false);
-        setNotice(isConflict(error) ? "changed" : "failed");
+        setNotice(
+          !isSettledInputMutationError(error)
+            ? "save-unconfirmed"
+            : isConflict(error)
+              ? "changed"
+              : "failed",
+        );
       }
       return null;
     }
@@ -446,13 +466,13 @@ function useInPlaceEdit(
    */
   const sendAsNew = async (): Promise<void> => {
     const held = session.current;
-    if (!input || !held || !draft || held.sending) return;
+    if (!input || !held || !draft || held.saving || held.sending || uploading) return;
     const outbox = hostMessageOutbox(client);
     if (!outbox || !held.scope) throw storageUnavailable();
     const current = await typed();
-    if (!current || session.current !== held || held.sending) return;
+    if (!current || session.current !== held || held.saving || held.sending) return;
     // Only words built on the full body leave: never the queue's clipped preview.
-    const outgoing = waitingDraftOutgoing(current);
+    const outgoing = waitingDraftOutgoing(withFiles(current));
     if (!outgoing) return;
     const submission: PendingSubmission = {
       attachments: [],
@@ -477,8 +497,14 @@ function useInPlaceEdit(
     finish(held);
   };
 
-  const shownNotice: EditNotice | null =
-    notice === "unconfirmed" ? notice : gone ? "taken" : draft?.conflict ? "changed" : notice;
+  // The queue can advance on our own save before its reply arrives. If that reply
+  // is lost, retry the original revision and key before offering a new message.
+  let shownNotice: EditNotice | null = notice;
+  if (saving) shownNotice = null;
+  else if (notice !== "unconfirmed" && notice !== "save-unconfirmed") {
+    if (gone) shownNotice = "taken";
+    else if (draft?.conflict) shownNotice = "changed";
+  }
 
   return {
     added,
@@ -502,6 +528,7 @@ function useInPlaceEdit(
     },
     removePart: (index: number) => {
       if (!draft) return;
+      if (notice === "too-long") setNotice(null);
       setKept(removeWaitingDraftPart(draft, index));
       void session.current?.opening.then(
         (opened) => opened.touch(),
@@ -515,6 +542,7 @@ function useInPlaceEdit(
     sendAsNew,
     setText: (text: string) => {
       if (!draft) return;
+      if (notice === "too-long") setNotice(null);
       setKept(setWaitingDraftText(draft, text));
       void session.current?.opening.then(
         (opened) => opened.touch(),
@@ -634,7 +662,12 @@ function WaitingRow({
           client={client}
           draft={edit.draft}
           field={edit.field}
-          locked={edit.saving || edit.notice === "unconfirmed" || edit.draft.loading}
+          locked={
+            edit.saving ||
+            edit.notice === "unconfirmed" ||
+            edit.notice === "save-unconfirmed" ||
+            edit.draft.loading
+          }
           added={edit.added}
           onAdd={edit.addFiles}
           onCancel={edit.close}
@@ -653,7 +686,10 @@ function WaitingRow({
       {edit.draft ? (
         <EditStatus
           canReload={edit.draft.conflict !== null}
-          canSendAsNew={waitingDraftOutgoing(edit.draft) !== null}
+          canSendAsNew={
+            !edit.draft.loading &&
+            (edit.added.items.length > 0 || waitingDraftOutgoing(edit.draft) !== null)
+          }
           disabled={blocked}
           notice={edit.notice}
           onAdd={edit.addFiles}
@@ -1001,7 +1037,7 @@ function EditStatus({
   readonly uploading: boolean;
 }) {
   const fileInput = useRef<HTMLInputElement | null>(null);
-  if (notice)
+  if (notice && notice !== "too-long")
     return (
       <div className="queued__row waiting-edit__notice" role="alert">
         <span className="waiting-edit__notice-text">
@@ -1011,9 +1047,11 @@ function EditStatus({
               ? "This message changed elsewhere before you saved."
               : notice === "unconfirmed"
                 ? "Opensteer couldn’t confirm your message was sent."
-                : "Couldn’t save your edit."}
+                : notice === "save-unconfirmed"
+                  ? "Couldn’t confirm your edit."
+                  : "Couldn’t save your edit."}
         </span>
-        {notice === "failed" ? (
+        {notice === "failed" || notice === "save-unconfirmed" ? (
           <button className="queued__action" disabled={saving} onClick={onSave} type="button">
             Try again
           </button>
@@ -1036,7 +1074,7 @@ function EditStatus({
             {canSendAsNew ? (
               <button
                 className="queued__action"
-                disabled={disabled}
+                disabled={disabled || uploading}
                 onClick={onSendAsNew}
                 type="button"
               >
@@ -1074,7 +1112,16 @@ function EditStatus({
         tabIndex={-1}
         type="file"
       />
-      <span>{saving ? "Saving…" : uploading ? "Uploading files…" : "Waits while you edit"}</span>
+      {notice === "too-long" ? (
+        <span role="alert">
+          {
+            presentClientIssue({ code: "rejected", reason: "message-too-long", done: "saved" })
+              .title
+          }
+        </span>
+      ) : (
+        <span>{saving ? "Saving…" : uploading ? "Uploading files…" : "Waits while you edit"}</span>
+      )}
       <span aria-hidden className="waiting-edit__keys">
         <kbd className="kbd">esc</kbd>
         <kbd className="kbd">↵</kbd>

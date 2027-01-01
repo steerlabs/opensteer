@@ -41,6 +41,7 @@ import {
 import { homeDraftId, managerDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
 import type { MessageDeliveryControls } from "../thread/message-delivery.js";
+import { composerEditorFake } from "../ui/composer-editor.fake.js";
 import type { HomeRoot } from "./new-task.js";
 
 interface MenuOption {
@@ -72,7 +73,9 @@ const harness = vi.hoisted(() => {
     navigation: {
       addListener: (event: string, listener: () => void) => {
         if (event === "focus") focus.back = listener;
-        return () => undefined;
+        return () => {
+          if (focus.back === listener) focus.back = null;
+        };
       },
       navigate,
     },
@@ -304,6 +307,7 @@ let client: MockHostClient | null = null;
 let offlineClient: MockHostClient | null = null;
 
 afterEach(() => {
+  composerEditorFake.ahead = null;
   act(() => root?.unmount());
   root = null;
   if (client) disposeMessageOutbox(client);
@@ -443,13 +447,16 @@ async function write(
 
 type StartCommand = Extract<HostApiCommandInput, { type: "thread.start" }>;
 /** The new tasks the Host is asked to start from here on, each answered by `answer` if given. */
-function watchStarts(host: MockHostClient, answer?: () => Promise<never>) {
+function watchStarts(
+  host: MockHostClient,
+  answer?: (command: StartCommand) => ReturnType<MockHostClient["dispatch"]>,
+) {
   const started = vi.fn<(command: StartCommand) => void>();
   const dispatch = host.dispatch.bind(host);
   vi.spyOn(host, "dispatch").mockImplementation(((...args: Parameters<typeof host.dispatch>) => {
     if (args[0].type !== "thread.start") return dispatch(...args);
     started(args[0]);
-    return answer ? answer() : dispatch(...args);
+    return answer ? answer(args[0]) : dispatch(...args);
   }) as typeof host.dispatch);
   return started;
 }
@@ -1591,6 +1598,286 @@ function homeRoot() {
 }
 
 describe("NewTaskPane drawn as Home", () => {
+  it("holds the shared Home draft after closing Ask and reopening Home during Edit", async () => {
+    const { container, deploymentId, drafts, files, host, render, snapshot, view } =
+      await loadHome();
+    const userId = snapshot.user!.id;
+    const start = watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await render(homeRoot());
+    await write(drafts, deploymentId, userId, "Original task");
+    await act(async () => harness.composerProps!.onSend(null));
+    const row = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(row()?.textContent).toBe("rejected Original task"));
+    const key = row()!.dataset.start!;
+    await write(drafts, deploymentId, userId, "Plan");
+    await act(async () => drafts.flush());
+
+    const props = {
+      autoFocus: false,
+      avoidKeyboard: false,
+      deploymentId,
+      groupId: null,
+      hostClient: host,
+      onGroup: vi.fn(),
+      onStarted: vi.fn(() => true),
+    };
+    const home = <NewTaskPane {...props} root={homeRoot()} />;
+    const show = (ask: boolean) =>
+      act(async () =>
+        view.render(
+          <>
+            {home}
+            {ask ? <NewTaskPane {...props} /> : null}
+          </>,
+        ),
+      );
+    await show(true);
+    const field = () => container.querySelector("textarea")!;
+    const retained = field();
+    const save = Promise.withResolvers<void>();
+    const writeFile = files.writeFileAtomic.bind(files);
+    const writing = vi.spyOn(files, "writeFileAtomic").mockImplementationOnce(async (...args) => {
+      await save.promise;
+      return writeFile(...args);
+    });
+    await act(async () => harness.delivery!.act(key, "edit"));
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+    await show(false);
+    expect(field()).toBe(retained);
+    expect.soft(field().disabled).toBe(true);
+    if (!field().disabled) await act(async () => harness.composerProps!.onChangeText("Plans"));
+    await act(async () => view.render(null));
+    await show(false);
+    expect.soft(field().disabled).toBe(true);
+    await act(async () => {
+      save.resolve();
+      await drafts.flush();
+    });
+    await vi.waitFor(() => expect(row()).toBeNull());
+    expect(field().disabled).toBe(false);
+    const reopened = createThreadDraftStore({
+      filePath: "/private/drafts.json",
+      now: () => new Date("2026-11-11T11:00:00Z"),
+      privateFiles: files,
+    });
+    await reopened.load();
+    expect(reopened.readDraft(deploymentId, userId, newTaskDraftKey(homeDraftId))?.text).toBe(
+      "Original task\n\nPlan",
+    );
+    expect(start).toHaveBeenCalledOnce();
+    expect(props.onGroup).not.toHaveBeenCalled();
+    expect(props.onStarted).not.toHaveBeenCalled();
+  });
+
+  it.each(["Home", "manager", "retry", "repeat"] as const)(
+    "protects only the destination of a slow Edit across a draft switch (%s)",
+    async (finish) => {
+      const { container, deploymentId, drafts, files, host, render, snapshot } = await loadHome();
+      const userId = snapshot.user!.id;
+      const start = watchStarts(host, async () => {
+        throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+      });
+      const onManager = vi.fn();
+      const show = (manager: boolean) => render(homeRoot(), null, { manager, onManager });
+      const field = () => container.querySelector("textarea")!;
+      const row = () => container.querySelector<HTMLElement>("[data-start]");
+      const type = async (text: string) => {
+        const input = field();
+        if (input.disabled) return;
+        await act(async () => {
+          Reflect.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+            input,
+            text,
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      };
+      await show(false);
+      await type("Original task");
+      await act(async () => harness.composerProps!.onSend(null));
+      await vi.waitFor(() => expect(row()?.textContent).toBe("rejected Original task"));
+      const key = row()!.dataset.start!;
+      await type("Plan");
+      await act(async () => drafts.flush());
+
+      const save = Promise.withResolvers<void>();
+      const restore = vi.spyOn(drafts, "restoreMessage");
+      if (finish === "retry") {
+        restore.mockImplementationOnce(async () => {
+          await save.promise;
+          throw new Error("Busy");
+        });
+      } else {
+        const writeFile = files.writeFileAtomic.bind(files);
+        vi.spyOn(files, "writeFileAtomic").mockImplementationOnce(async (...args) => {
+          await save.promise;
+          return writeFile(...args);
+        });
+      }
+      await act(async () => harness.delivery!.act(key, "edit"));
+      await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
+      expect(field().disabled).toBe(true);
+      await show(true);
+      expect(field().disabled).toBe(false);
+      await type("Manager words");
+      if (finish !== "manager") {
+        await show(false);
+        expect.soft(field().disabled).toBe(true);
+        await type("Plans");
+      }
+      if (finish === "repeat") {
+        // An Edit or Send already queued when the new field mounts must not start more work.
+        await act(async () => {
+          harness.delivery!.act(key, "edit");
+          harness.composerProps!.onSend(null);
+        });
+        expect.soft(restore).toHaveBeenCalledOnce();
+      }
+      await act(async () => {
+        save.resolve();
+        await drafts.flush();
+      });
+      expect.soft(onManager).not.toHaveBeenCalled();
+      if (finish === "retry") {
+        expect(row()?.dataset.start).toBe(key);
+        expect(field().disabled).toBe(false);
+        await type("Plans");
+        await act(async () => harness.delivery!.act(key, "edit"));
+      }
+      await vi.waitFor(() => expect(row()).toBeNull());
+      expect(field().disabled).toBe(false);
+      const returned = finish === "retry" ? "Original task\n\nPlans" : "Original task\n\nPlan";
+      expect.soft(field().value).toBe(finish === "manager" ? "Manager words" : returned);
+      await act(async () => drafts.flush());
+      const reopened = createThreadDraftStore({
+        filePath: "/private/drafts.json",
+        now: () => new Date("2026-11-11T11:00:00Z"),
+        privateFiles: files,
+      });
+      await reopened.load();
+      const saved = (id: string) =>
+        reopened.readDraft(deploymentId, userId, newTaskDraftKey(id))?.text;
+      expect(saved(homeDraftId)).toBe(returned);
+      expect(saved(managerDraftId)).toBe("Manager words");
+      expect(start).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the last keystroke and the refused start together while Edit saves", async () => {
+    const { container, deploymentId, drafts, files, host, render, snapshot } = await loadHome();
+    const first = "Summarize the meeting";
+    const start = watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await render(homeRoot());
+    await write(drafts, deploymentId, snapshot.user!.id, first);
+    await act(async () => harness.composerProps!.onSend(null));
+    const held = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(held()?.textContent).toBe(`rejected ${first}`));
+    await write(drafts, deploymentId, snapshot.user!.id, "Plan");
+    await act(async () => drafts.flush());
+
+    const save = Promise.withResolvers<void>();
+    const writeFile = files.writeFileAtomic.bind(files);
+    const writing = vi.spyOn(files, "writeFileAtomic").mockImplementationOnce(async (...args) => {
+      await save.promise;
+      return writeFile(...args);
+    });
+    const field = () => container.querySelector("textarea")!;
+    composerEditorFake.ahead = "Plans";
+    await act(async () => harness.delivery!.act(held()!.dataset.start!, "edit"));
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+    expect(field().disabled).toBe(true);
+    await act(async () => {
+      save.resolve();
+      await drafts.flush();
+    });
+    await vi.waitFor(() => expect(held()).toBeNull());
+    expect(field().disabled).toBe(false);
+    expect(field().value).toBe(`${first}\n\nPlans`);
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the field usable and Edit available after a refused draft save", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const start = watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await render(homeRoot());
+    await write(drafts, deploymentId, snapshot.user!.id, "First");
+    await act(async () => harness.composerProps!.onSend(null));
+    const held = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(held()?.textContent).toBe("rejected First"));
+    const key = held()!.dataset.start!;
+    vi.spyOn(drafts, "restoreMessage").mockRejectedValueOnce(new Error("Busy"));
+    await act(async () => harness.delivery!.act(key, "edit"));
+    expect(harness.delivery!.note(key)).toContain("Try again");
+    expect(container.querySelector("textarea")!.disabled).toBe(false);
+    await write(drafts, deploymentId, snapshot.user!.id, "Second");
+    await act(async () => harness.delivery!.act(key, "edit"));
+    await vi.waitFor(() => expect(held()).toBeNull());
+    expect(container.querySelector("textarea")!.value).toBe("First\n\nSecond");
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it.each(["accepted", "refused"])(
+    "keeps New task free on return when the previous start is %s late",
+    async (outcome) => {
+      const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+      const first = "Summarize the meeting";
+      const next = "Plan tomorrow";
+      const reply = Promise.withResolvers<void>();
+      const dispatch = host.dispatch.bind(host);
+      const opened = vi.fn(() => true);
+      let nextId: string | undefined;
+      const start = watchStarts(host, async (command) => {
+        if (start.mock.calls.length === 1) {
+          await reply.promise;
+          if (outcome === "refused")
+            throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+          return dispatch(command);
+        }
+        const result = await dispatch(command);
+        if (result.type === "thread.start") nextId = result.message.threadId;
+        return result;
+      });
+      await render(homeRoot(), null, { onStarted: opened });
+      await write(drafts, deploymentId, snapshot.user!.id, first);
+      await act(async () => harness.composerProps!.onSend(null));
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      const field = () => container.querySelector("textarea")!;
+      expect(field().disabled).toBe(true);
+
+      // Visit another task and choose New task again before the first answer arrives.
+      act(() => harness.focus.back?.());
+      expect(field().disabled).toBe(false);
+      await write(drafts, deploymentId, snapshot.user!.id, next);
+      await act(async () => reply.resolve());
+      const held = () => container.querySelector<HTMLElement>("[data-start]");
+      await vi.waitFor(() =>
+        expect(held()?.textContent).toBe(outcome === "refused" ? `rejected ${first}` : undefined),
+      );
+      expect(field().value).toBe(next);
+      expect(opened).not.toHaveBeenCalled();
+
+      await act(async () => harness.composerProps!.onSend(null));
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(nextId));
+      expect(start.mock.calls.map(([command]) => command.content)).toEqual([
+        [{ type: "text", text: first }],
+        [{ type: "text", text: next }],
+      ]);
+      act(() => harness.focus.back?.());
+      if (outcome === "refused") {
+        await act(async () => harness.delivery!.act(held()!.dataset.start!, "edit"));
+        await vi.waitFor(() => expect(field().value).toBe(first));
+        expect(held()).toBeNull();
+        expect(start).toHaveBeenCalledTimes(2);
+      } else expect(field().value).toBe("");
+    },
+  );
+
   it("opens the first Connect screen from the empty Home composer", async () => {
     const { container, deploymentId, render } = await loadHome();
     await render(homeRoot());
@@ -1667,6 +1954,23 @@ describe("NewTaskPane drawn as Home", () => {
     expect(harness.composerProps?.tabDock).toBe(false);
     expect(harness.composerProps?.list).toBeUndefined();
   });
+});
+
+it("shows the daily traffic rest before writing and keeps the draft without offering a wake", async () => {
+  const { host, container, render, snapshot } = await loadHome();
+  const main = snapshot.environments.find((e) => e.kind === "main")!;
+  main.managedWorkspace = true;
+  main.can = { executeTasks: false, wakeWorkspace: true };
+  main.trafficRestUntil = "2099-01-08T00:00:00Z";
+  host.setEnvironmentConnected(main.id, false);
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
+  await render();
+  expect(container.textContent).toMatch(/traffic.*2099-01-08 00:00 UTC/iu);
+  expect(container.textContent).not.toMatch(/Wake computer|Try again|Wake if asleep/iu);
+  await act(async () => harness.composerProps!.onChangeText("Read the project"));
+  expect(harness.composerProps?.text).toBe("Read the project");
+  expect(wake).not.toHaveBeenCalled();
 });
 
 it("offers wake on the main Cloud Computer without a pick and respects a subsequent revocation", async () => {

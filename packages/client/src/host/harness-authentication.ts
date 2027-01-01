@@ -611,7 +611,10 @@ export function startAccountSignIn({
   now = Date.now,
   sleep,
 }: {
-  readonly client: HarnessAuthenticationClient & Pick<HostClient, "getSnapshot" | "subscribe">;
+  readonly client: HarnessAuthenticationClient &
+    Pick<HostClient, "getSnapshot" | "subscribe"> & {
+      readonly rpc: Pick<HostApiClient, "harness.catalog.refresh">;
+    };
   readonly target: AccountSignInTarget;
   readonly errorMessage: (cause: unknown) => string;
   /** The way in to start with. Answering nothing means this account offers none the caller can use. */
@@ -644,10 +647,12 @@ export function startAccountSignIn({
   let cleanupFailed = false;
   let accountRemoved = false;
   let switchPromise: Promise<void> = Promise.resolve();
+  let prepareTimer: ReturnType<typeof setTimeout> | null = null;
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
   let finishGeneration = 0;
   /** The last code or address got no answer. The sign-in it was for is still open. */
   let answerLost = false;
+  let keyForm: Extract<AccountSignInState, { kind: "signing-in" }> | undefined;
   let readyBeforeSignIn: { readonly capturedAt?: string | undefined } | undefined;
   let activeRelayUrl: string | null = null;
 
@@ -661,6 +666,7 @@ export function startAccountSignIn({
     stopRelay();
     unsubscribe?.();
     unsubscribe = null;
+    if (prepareTimer !== null) clearTimeout(prepareTimer);
     if (finishTimer !== null) clearTimeout(finishTimer);
     finishTimer = null;
     finishGeneration += 1;
@@ -668,6 +674,10 @@ export function startAccountSignIn({
   };
   const publish = (next: AccountSignInState) => {
     if (state.kind === "cancelled") return;
+    if (prepareTimer !== null && next.kind !== "preparing") {
+      clearTimeout(prepareTimer);
+      prepareTimer = null;
+    }
     state = next;
     if (["done", "duplicate", "failed", "cancelled"].includes(next.kind)) stopWatching();
     for (const listener of listeners) listener();
@@ -732,7 +742,8 @@ export function startAccountSignIn({
       : { error: null, opening: false, tabId: null, url: view.verificationUrl };
   };
   const complete = (accountLabel: string | null) => {
-    if (cancelling || state.kind !== "finishing" || harnessInstanceId === null) return;
+    if (cancelling || harnessInstanceId === null) return;
+    if (state.kind !== "finishing" && !(state.kind === "preparing" && keyForm)) return;
     const snapshot = client.getSnapshot();
     const harness = snapshot.harnesses.find((item) => item.id === harnessInstanceId);
     const environment = snapshot.environments.find((item) => item.id === environmentId);
@@ -785,6 +796,13 @@ export function startAccountSignIn({
       publish({ accountLabel: null, harnessInstanceId, kind: "done" });
       return;
     }
+    // Saving a key only confirms local storage. Check it before showing
+    // “Signed in” or starting the deadline for the optional account label.
+    if (keyForm) {
+      stopWatching();
+      restartPreparation();
+      return;
+    }
     const token = ++finishGeneration;
     publish({ kind: "finishing", harnessInstanceId });
     if (cancelling || token !== finishGeneration) return;
@@ -835,6 +853,7 @@ export function startAccountSignIn({
     if ((!method && mcpServer === undefined) || harnessInstanceId === null || cancelling) return;
     stopRelay();
     const current = catalog();
+    keyForm = undefined;
     readyBeforeSignIn = current?.status === "ready" ? current : undefined;
     const token = ++generation;
     publish({
@@ -862,8 +881,19 @@ export function startAccountSignIn({
       now,
       ...(sleep ? { sleep } : {}),
       onError: (message, stands = false) => {
-        if (!cancelling && token === generation && state.kind === "signing-in")
-          publish({ ...state, error: message, stands });
+        if (cancelling || token !== generation || state.kind !== "signing-in") return;
+        // The watcher ended. Its form can no longer accept an answer.
+        run?.stop();
+        stopRelay();
+        publish({
+          ...state,
+          error: message,
+          stands,
+          session: null,
+          homeBrowser: null,
+          loopbackRelay: null,
+          isLocalLoopback: false,
+        });
       },
       onReady: () => {
         if (!cancelling && token === generation) finish();
@@ -905,8 +935,16 @@ export function startAccountSignIn({
     )
       return;
     const environment = client.getSnapshot().environments.find((item) => item.id === environmentId);
-    if (current.status !== "ready" && current.status !== "authentication-required") {
-      fail(new Error(current.detail));
+    if (keyForm && current.status === "authentication-required") {
+      publish({ ...keyForm, session: null, error: current.detail, stands: false });
+    } else if (current.status !== "ready" && current.status !== "authentication-required") {
+      publish({ kind: "failed", message: current.detail });
+    } else if (keyForm && current.status === "ready") {
+      if (current.retained) {
+        publish({ kind: "failed", message: "The provider couldn’t check this key. Try again." });
+        return;
+      }
+      complete(observedAccountConnection(current.connections)?.accountLabel ?? null);
     } else if (
       target.kind === "create" &&
       current.status === "ready" &&
@@ -977,7 +1015,7 @@ export function startAccountSignIn({
       begin([], "");
       return;
     }
-    if (target.kind === "existing" && harnessInstanceId !== null) {
+    if (!keyForm && target.kind === "existing" && harnessInstanceId !== null) {
       // Another device may already be showing the challenge. Rejoin its method
       // instead of replacing it with the local client's preference.
       const { authentication } = unwrapRpcResult(
@@ -994,17 +1032,59 @@ export function startAccountSignIn({
       harnessInstanceId = result.harness.id;
     }
     if (cancelling) return;
-    unsubscribe = client.subscribe(inspect);
-    inspect();
+    if (!keyForm) {
+      unsubscribe = client.subscribe(inspect);
+      inspect();
+    }
     if (state.kind === "preparing") {
-      void client.refresh().then(inspect, (cause: unknown) => {
-        if (!cancelling && state.kind === "preparing") fail(cause);
+      // An open challenge can outlive a slow catalog. Give it the sign-in lifetime.
+      const timer = setTimeout(
+        () => {
+          publish({
+            kind: "failed",
+            message:
+              "The computer didn’t finish checking this account. Check that it’s online and try again.",
+          });
+        },
+        live && !keyForm ? harnessAuthenticationLifetimeMs : 60_000,
+      );
+      prepareTimer = timer;
+      const refresh = async () => {
+        if (!keyForm || harnessInstanceId === null) {
+          await client.refresh();
+          if (prepareTimer === timer) inspect();
+          return;
+        }
+        // Inspect only after the save and wait for that Host read to install.
+        // A push during submit may still describe the previous key.
+        const before = catalog()?.capturedAt;
+        unwrapRpcResult(
+          await client.rpc["harness.catalog.refresh"]({ environmentId, harnessInstanceId }),
+        );
+        if (cancelling || prepareTimer !== timer) return;
+        await client.refresh({ resources: ["harness-catalog"] });
+        if (cancelling || prepareTimer !== timer) return;
+        const inspectSavedKey = () => {
+          const captured = catalog()?.capturedAt;
+          // A new capture can predate the old one if Home’s clock was corrected.
+          if (!before || (captured && captured !== before)) inspect();
+        };
+        unsubscribe = client.subscribe(inspectSavedKey);
+        inspectSavedKey();
+      };
+      void refresh().catch((cause: unknown) => {
+        if (!cancelling && prepareTimer === timer) fail(cause);
       });
     }
   };
-  let preparation = prepare().catch((cause: unknown) => {
-    if (!cancelling) fail(cause);
-  });
+  let preparation: Promise<void>;
+  const restartPreparation = () => {
+    publish({ kind: "preparing" });
+    preparation = prepare().catch((cause: unknown) => {
+      if (!cancelling) fail(cause);
+    });
+  };
+  restartPreparation();
   const chooseMethod = (methodId: string) => {
     if (
       cancelling ||
@@ -1212,6 +1292,9 @@ export function startAccountSignIn({
     submit: async (value) => {
       if (cancelling || state.kind !== "signing-in") return;
       const token = generation;
+      if (state.session?.view.kind === "pending" && state.session.view.inputKind === "secret") {
+        keyForm = state;
+      }
       publish({ ...state, error: null });
       try {
         await run?.submit(value);
@@ -1235,10 +1318,7 @@ export function startAccountSignIn({
         else chooseMethod(state.methodId);
         answerLost = false;
       } else if (state.kind === "failed") {
-        publish({ kind: "preparing" });
-        preparation = prepare().catch((cause: unknown) => {
-          if (!cancelling) fail(cause);
-        });
+        restartPreparation();
       }
     },
     keepDuplicate: () => {

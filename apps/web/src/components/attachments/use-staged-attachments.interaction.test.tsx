@@ -492,3 +492,70 @@ describe("a file too large to attach", () => {
     });
   });
 });
+
+const unsupportedImage = "This image type (image/gif) is not supported. Use PNG, JPEG, or WebP.";
+
+it.each([
+  {
+    failure: new HostClientRequestError({
+      code: "conflict",
+      message: unsupportedImage,
+      status: 409,
+    }),
+    expected: unsupportedImage,
+  },
+  {
+    failure: new HostClientRequestError({
+      code: "bad_request",
+      reason: "invalid-request",
+      message: "Request is invalid: mediaType",
+      status: 400,
+    }),
+    expected: "Couldn’t upload this file.",
+  },
+  { failure: new Error("Failed to read blob"), expected: "Couldn’t upload this file." },
+])("shows only the upload guidance for $failure.message", async ({ failure, expected }) => {
+  vi.mocked(stageAttachment).mockRejectedValueOnce(failure);
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["gif"], "photo.gif", { type: "image/gif" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]?.error).toBe(expected);
+});
+
+it("identifies the full main computer and lets the same attachment try again", async () => {
+  vi.mocked(stageAttachment)
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        reason: "disk-full",
+        message: "Storage full",
+        status: 409,
+      }),
+    )
+    .mockResolvedValueOnce(notes);
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["abc"], "notes.txt", { type: "text/plain" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]).toMatchObject({
+    error: "Free up space on your main computer, then try again.",
+    retryable: true,
+  });
+  await act(async () => files.retry(files.items[0]!.localId));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"));
+});
+
+it("tells the person how to attach a photo that cannot be converted from HEIC", async () => {
+  const client = { connection: fakeConnection() } as unknown as HostClient;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Tray client={client} />));
+  await act(async () => files.add([new File(["broken"], "IMG_02.HEIC", { type: "image/heic" })]));
+  await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+  expect(files.items[0]).toMatchObject({
+    error: expect.stringContaining("Export it as JPEG"),
+    retryable: false,
+  });
+});

@@ -6,6 +6,7 @@ import {
 } from "@opensteer/core";
 import {
   AccountHostSessionGrantSchema,
+  ControlPlaneAccountIdSchema,
   IssueAccountHostSessionGrantResponseSchema,
   PersonalHostAccessAuthoritySchema,
   PersonalHostAccessRouteEnvelopeSchema,
@@ -20,6 +21,7 @@ import {
   type HostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { describe, expect, it, vi } from "vitest";
+import { AccountDeploymentDirectoryService } from "../connections/account-deployment-directory.js";
 import {
   DeploymentConnectionSchema,
   type AttachmentConnection,
@@ -37,6 +39,7 @@ import {
   HostSessionExchange,
   type HostSessionExchangeError,
 } from "./host-session-exchange.js";
+import { HostSession } from "./host-session.js";
 
 describe("credentialKindFor", () => {
   it("derives the arm from the resolved access, never from a caller's choice", () => {
@@ -240,6 +243,83 @@ describe("HostSessionExchange", () => {
     await expect(refused.exchange.establish(resolved)).rejects.toMatchObject({
       outcome: "blocked",
     });
+  });
+
+  it.each([
+    ["HTML 401", 401, null, "unavailable"],
+    ["temporary Account 401", 401, "unauthorized", "unavailable"],
+    ["service unavailable", 503, "unavailable", "unavailable"],
+    ["forbidden", 403, "forbidden", "blocked"],
+    ["not found", 404, "not_found", "blocked"],
+    ["signed out", null, null, "needs-sign-in"],
+  ] as const)("handles a failed Connect grant when %s", async (_, status, code, outcome) => {
+    const connection = remoteConnection("connect", 7);
+    const resolved = resolve(connection);
+    const identity = {
+      issuer: "https://accounts.opensteer.test",
+      subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+    };
+    const requestGrant = vi.fn(async () => {
+      if (status === null) throw new Error("No Account is signed in.");
+      return code
+        ? Response.json({ error: { code, message: "Sign in" } }, { status })
+        : new Response("<h1>Network sign-in</h1>", {
+            status,
+            headers: { "content-type": "text/html" },
+          });
+    });
+    const account = new AccountDeploymentDirectoryService({
+      accountOrigin: identity.issuer,
+      authorization: {
+        accountIdentity: () => (status === null ? null : identity),
+        accountAuthorizationLease: async () =>
+          status === null
+            ? null
+            : {
+                ...identity,
+                authorization: "Bearer account",
+                signal: new AbortController().signal,
+              },
+      },
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: requestGrant,
+    });
+    const host = vi.fn(async () => new Response(null, { status: 401 }));
+    const accountCredentialRejected = vi.fn();
+    const sessions = new HostSession({
+      accountCredentialRejected,
+      attachment: {
+        current: async () => ({ connection, resolved }),
+        currentKey: () => resolved.key,
+      },
+      clearDeploymentSession: vi.fn(),
+      exchange: new HostSessionExchange({ account, application: "desktop", fetch: host }),
+      localOwner: { ownsHostSession: () => false, recoverOwnerSession: vi.fn() },
+      oauth: {
+        abandonHostSignIn: vi.fn(),
+        hostCredentialState: vi.fn(),
+        recoverHostAuthorization: vi.fn(),
+        signInHome: vi.fn(),
+        signOutHost: vi.fn(),
+        subscribe: () => vi.fn(),
+        subscribeHostCredentials: () => vi.fn(),
+      },
+    });
+    try {
+      const attempt = sessions.establish(resolved.deploymentId);
+      if (outcome === "unavailable") {
+        await expect
+          .soft(attempt)
+          .rejects.toMatchObject({ code: outcome, classification: "transient" });
+      } else {
+        await expect(attempt).resolves.toMatchObject({ outcome });
+      }
+      expect(requestGrant).toHaveBeenCalledTimes(status === null ? 0 : 1);
+      expect(host).toHaveBeenCalledOnce();
+      expect(accountCredentialRejected).toHaveBeenCalledTimes(outcome === "needs-sign-in" ? 1 : 0);
+    } finally {
+      sessions.dispose();
+    }
   });
 
   it("classifies a refused exchange by what the operator would have to change", async () => {

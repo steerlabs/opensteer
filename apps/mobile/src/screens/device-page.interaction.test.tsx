@@ -599,6 +599,56 @@ it("says why while its Home is off, never that the device is gone, and opens onc
   }
 });
 
+it.each([false, true])(
+  "checks the Mac again when confirming a switch from the cloud (removed %s)",
+  async (removed) => {
+    const otherMac = RunnerIdSchema.parse("rnr_44444444-4444-4444-8444-444444444444");
+    await open(
+      macBook,
+      async (host) => {
+        await act(async () => host.mockMainComputer("ok"));
+        const move = row("run-agents-here");
+        if (move?.kind !== "button") throw new Error("Switch was not offered");
+        await act(async () => move.onPress());
+        const buttons = state.alert.mock.lastCall![2] as { text: string; onPress?: () => void }[];
+        const confirm = buttons.find(({ text }) => text === "Switch")!.onPress!;
+        if (removed) {
+          await act(async () => {
+            await host.dispatch({
+              type: "machine.revoke",
+              machineId: otherMac,
+              idempotencyKey: "remove-mac",
+            });
+          });
+          await vi.waitFor(() => expect(row("run-agents-here")).toBeUndefined());
+        }
+        // The native alert outlives the Settings row that opened it.
+        const dispatch = vi.spyOn(host, "dispatch");
+        await act(async () => confirm());
+        const starts = dispatch.mock.calls.filter(
+          ([command]) => command.type === "mainComputer.change.start",
+        );
+        expect(starts).toHaveLength(removed ? 0 : 1);
+        if (removed)
+          expect(state.alert).toHaveBeenLastCalledWith(
+            "You can’t switch to this computer right now.",
+          );
+      },
+      (snapshot) => ({
+        ...snapshot,
+        identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" },
+        machines: snapshot.machines
+          .filter(({ id }) => id === macBook || id === otherMac || id === homeMac)
+          .map((machine) =>
+            machine.id === macBook
+              ? { ...machine, name: "Office PC", device: { form: "desktop", platform: "windows" } }
+              : machine,
+          ),
+      }),
+    );
+  },
+);
+
 it("says a device is gone when it goes away while its page is open", async () => {
   await open(macBook, async (host) => {
     expect(keys()).toContain("preset");
@@ -1005,6 +1055,27 @@ describe("a phone's screen control", () => {
       expectOnce();
     });
   });
+
+  it.each([
+    [alexIphone, false],
+    [workIphone, true],
+  ] as const)(
+    "keeps only existing screen controls on a Cloud Computer without a Mac (%s)",
+    async (id, paired) => {
+      await open(
+        id,
+        async () => {
+          expect(section("name")).toBeDefined();
+          expect(Boolean(section("screen"))).toBe(paired);
+        },
+        (snapshot) => ({
+          ...snapshot,
+          identityConfig: { ...snapshot.identityConfig!, homeKind: "cloud-computer" },
+          machines: snapshot.machines.filter((machine) => machine.kind !== "computer"),
+        }),
+      );
+    },
+  );
 
   it("tells an iPhone without screen control to set it up on a Mac", async () => {
     await open(alexIphone, async () => {

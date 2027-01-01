@@ -1,4 +1,6 @@
+import { AccountRequestError } from "@opensteer/client/connections";
 import {
+  DesktopAccessRefusedSchema,
   DesktopMainComputerChoiceInputSchema,
   DesktopStartNewHereResultSchema,
 } from "@opensteer/protocol/desktop";
@@ -22,9 +24,16 @@ export const handleStartNewHere =
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     const { deploymentId, fromKept } = DesktopMainComputerChoiceInputSchema.parse(envelope.input);
-    return DesktopStartNewHereResultSchema.parse(
-      await moves(context, event).startNewHere(deploymentId, fromKept),
-    );
+    try {
+      return DesktopStartNewHereResultSchema.parse(
+        await moves(context, event).startNewHere(deploymentId, fromKept),
+      );
+    } catch (error) {
+      // Only a confirmed Account refusal has words for the window. A lost answer stays uncertain.
+      if (error instanceof AccountRequestError && error.status === 409 && error.code === "conflict")
+        return DesktopAccessRefusedSchema.parse({ refused: error.message });
+      throw error;
+    }
   };
 
 /** After downloads that never authenticated: download Opensteer again. */

@@ -126,7 +126,7 @@ type ReplEvents = {
   batch: (context: ComputerReplContext) => string | undefined;
   acknowledge: (context: ComputerReplContext) => void;
   dispose: (context: ComputerReplContext) => void;
-  error: (error: unknown) => ReplFailure;
+  error: (error: unknown, mutation: boolean) => ReplFailure;
   reads: (request: AnyReplRequest) => boolean;
 };
 
@@ -742,7 +742,7 @@ export class ReplService<Request extends AnyReplRequest> {
       this.#post({ type: "reply", ...address, value: result.value });
     } catch (error) {
       if (call.cancellation.signal.aborted && error === call.cancellation.signal.reason) return;
-      const failure = this.#events!.error(error);
+      const failure = this.#events!.error(error, mutation);
       if (failure.code === "outcome-unknown") {
         if (housekeeping) {
           failure.code = "failed";

@@ -470,13 +470,14 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     settleDesktopAccessAnswer(answer);
     return DesktopAddThisMacResultSchema.parse(answer);
   },
-  startNewHere: async (input: DesktopMainComputerChoiceInput) =>
-    DesktopStartNewHereResultSchema.parse(
-      await invoke(
-        desktopBridgeChannels.startNewHere,
-        DesktopMainComputerChoiceInputSchema.parse(input),
-      ),
-    ),
+  startNewHere: async (input: DesktopMainComputerChoiceInput) => {
+    const answer = await invoke(
+      desktopBridgeChannels.startNewHere,
+      DesktopMainComputerChoiceInputSchema.parse(input),
+    );
+    settleDesktopAccessAnswer(answer);
+    return DesktopStartNewHereResultSchema.parse(answer);
+  },
   retryMoveHere: () => invoke<void>(desktopBridgeChannels.retryMoveHere),
   cancelMoveHere: () => invoke<void>(desktopBridgeChannels.cancelMoveHere),
   dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),

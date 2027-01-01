@@ -276,6 +276,7 @@ function PopoverContent({
     const panel = panelRef.current;
     if (!panel) return;
     const view = anchor.ownerDocument.defaultView ?? window;
+    const viewport = view.visualViewport;
     const position = () => {
       if (anchor.getClientRects().length === 0) {
         close();
@@ -283,11 +284,15 @@ function PopoverContent({
       }
       const anchorRect = anchor.getBoundingClientRect();
       if (matchAnchorWidth) panel.style.width = `${anchorRect.width}px`;
-      const panelRect = panel.getBoundingClientRect();
       const margin = 10;
       const gap = 8;
       const width = view.innerWidth;
-      const height = view.innerHeight;
+      // A software keyboard can shorten and pan the visible area without resizing the window.
+      const visible = viewport?.scale === 1 && viewport.height < view.innerHeight ? viewport : null;
+      const start = visible ? Math.max(0, visible.offsetTop) : 0;
+      const height = visible ? start + visible.height : view.innerHeight;
+      panel.style.maxHeight = visible ? `${Math.max(0, visible.height - 2 * margin)}px` : "";
+      const panelRect = panel.getBoundingClientRect();
       let left: number;
       let top: number;
       if (parent) {
@@ -325,7 +330,8 @@ function PopoverContent({
         );
       }
       panel.style.left = `${left}px`;
-      panel.style.top = `${top}px`;
+      // The anchor itself may still be behind the keyboard.
+      panel.style.top = `${Math.max(start + margin, Math.min(top, height - panelRect.height - margin))}px`;
       panel.style.visibility = "visible";
     };
     let scrollFrame = 0;
@@ -338,11 +344,15 @@ function PopoverContent({
     };
     position();
     const stopResize = observeResize([panel, anchor], position);
+    viewport?.addEventListener("resize", schedulePosition);
+    viewport?.addEventListener("scroll", schedulePosition);
     view.addEventListener("resize", schedulePosition);
     view.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
     return () => {
       if (scrollFrame !== 0) view.cancelAnimationFrame(scrollFrame);
       stopResize();
+      viewport?.removeEventListener("resize", schedulePosition);
+      viewport?.removeEventListener("scroll", schedulePosition);
       view.removeEventListener("resize", schedulePosition);
       view.removeEventListener("scroll", schedulePosition, { capture: true });
     };

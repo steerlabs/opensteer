@@ -14,7 +14,7 @@ export function OmniboxField(props: {
   readonly accessibilityLabel: string;
   readonly onChangeText: (text: string) => void;
   readonly onFocus: () => void;
-  readonly onSubmitEditing: () => void;
+  readonly onSubmitEditing: (text: string) => void;
   readonly placeholder: string;
   readonly ref: Ref<TextInputInstance>;
   readonly value: string;
@@ -34,7 +34,7 @@ export function OmniboxField(props: {
         maxFontSizeMultiplier={controlFontScaleLimit}
         onChangeText={props.onChangeText}
         onFocus={props.onFocus}
-        onSubmitEditing={props.onSubmitEditing}
+        onSubmitEditing={(event) => props.onSubmitEditing(event.nativeEvent.text)}
         placeholder={props.placeholder}
         placeholderTextColor={color.muted}
         ref={props.ref}

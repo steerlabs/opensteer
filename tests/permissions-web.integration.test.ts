@@ -836,7 +836,9 @@ it("keeps the first device within reach while access notices wait in Settings", 
   await other.goto("/settings/devices");
   await ready(other);
   const card = notice(other);
-  await expect.poll(() => card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect
+    .poll(() => card.locator(".pop-up__words").evaluate((el) => el.scrollHeight > el.clientHeight))
+    .toBe(true);
   await card.getByRole("button", { name: "Disconnect" }).click({ trial: true });
   await other.getByRole("link", { name: "Manage browsers" }).click();
   await other.waitForURL(/\/settings\/sign-ins\/browsers/);
@@ -863,6 +865,298 @@ it("keeps the first device within reach while access notices wait in Settings", 
   await expect.poll(top).toBeLessThan(short);
   expect(await height()).toBe(fullHeight);
 }, 90000);
+
+it("stops, resumes and disconnects an agent by hand while a notice is up", async (ctx) => {
+  const { host, keep, page } = await openHome(ctx);
+  const agent = keep(await connectAgent(host, { scope: "selected", tasks: false, resources: [] }));
+  const notice = page.locator('.pop-up[data-layout="agent-access"]');
+  const control = (name: string) =>
+    name === "Disconnect"
+      ? page.locator(".connected-agent__end .btn--danger")
+      : page.locator(".settings-content").getByText(name, { exact: true });
+  const covered: string[] = [];
+  // What the last press reached, for a press that nothing follows.
+  await page.addInitScript(() => {
+    addEventListener(
+      "click",
+      ({ target, clientX, clientY }) => {
+        const button = target instanceof Element ? target.closest("button") : null;
+        // The newest notice can replace the one we saw before Playwright clicked.
+        const card = button?.closest<HTMLElement>(".pop-up");
+        if (card && button?.matches(".pop-up__close")) {
+          card.dataset.clicked = "true";
+          Object.assign(window, { clickedNotice: card.innerText });
+        }
+        const pressed = {
+          target: target instanceof Element ? target.outerHTML.slice(0, 160) : null,
+          disabled: button?.disabled ?? null,
+          ariaDisabled: button?.getAttribute("aria-disabled") ?? null,
+          clientX,
+          clientY,
+        };
+        Object.assign(window, { pressed });
+      },
+      true,
+    );
+  });
+  // The mouse at the control's own place: `click()` would scroll it clear of the notice first.
+  const press = async (
+    size: string,
+    name: "Stop" | "Resume" | "Disconnect",
+    asItStands = false,
+  ) => {
+    const button = control(name);
+    await expect.poll(() => button.isEnabled(), { timeout: 10_000 }).toBe(true);
+    if (!asItStands) await button.evaluate((el) => el.scrollIntoView({ block: "nearest" }));
+    // The page may still change under a hand that has just pressed: it stands still first.
+    const where = async () => JSON.stringify(await button.boundingBox());
+    let stood = "";
+    await expect
+      .poll(
+        async () => {
+          const before = stood;
+          stood = await where();
+          return stood === before;
+        },
+        { interval: 150 },
+      )
+      .toBe(true);
+    const { x, y, over } = await button.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      // All of it, not only its middle.
+      const hit = [box.left + 4, x, box.right - 4]
+        .flatMap((left) =>
+          [box.top + 4, y, box.bottom - 4].map((top) => document.elementFromPoint(left, top)),
+        )
+        .find((hit) => !el.contains(hit));
+      return { x, y, over: hit === undefined ? null : (hit?.className ?? "nothing") };
+    });
+    if (over === null) await page.mouse.click(x, y);
+    else {
+      covered.push(`${size}: ${name} under ${over}`);
+      await button.evaluate((el: HTMLElement) => el.click());
+    }
+    const follows = {
+      Stop: control("Resume"),
+      Resume: control("Stop"),
+      Disconnect: page.getByRole("button", { name: "Cancel" }),
+    }[name];
+    await follows.waitFor({ timeout: 10_000 }).catch(async () => {
+      if (artifacts) await page.screenshot({ path: join(artifacts, "nothing-followed.png") });
+      const now = await page.evaluate(
+        ([x, y]) => ({
+          under: document.elementsFromPoint(x!, y!).map((el) => el.outerHTML.slice(0, 160)),
+          pressed: (window as unknown as { pressed?: unknown }).pressed,
+        }),
+        [x, y],
+      );
+      const found = { size, name, x, y, stood, stands: await where().catch(() => "gone"), ...now };
+      throw new Error("Nothing followed a press: " + JSON.stringify(found, null, 2));
+    });
+  };
+  const pictures = async (name: string) => {
+    if (!artifacts) return;
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.screenshot({ path: join(artifacts, `${name}-${colorScheme}.png`) });
+    }
+  };
+  const everything = page.getByRole("radio", { name: "Everything I’ve allowed" });
+  const toEnd = async () => {
+    await everything.and(page.locator("[aria-checked=true],:checked")).waitFor();
+    await page.locator(".settings-content").evaluate((el) => (el.scrollTop = el.scrollHeight));
+  };
+  // Closed, one notice makes way for the next, which may come only once the Home has heard: none
+  // is left when a page opened anew shows none.
+  const closeAll = async (which: Locator) => {
+    const closed: string[] = [];
+    await which.waitFor();
+    while (await which.count()) {
+      await which.getByRole("button", { name: "Close" }).click();
+      closed.push(
+        await page.evaluate(() => (window as unknown as { clickedNotice: string }).clickedNotice),
+      );
+      await page.locator(".pop-up[data-clicked]").waitFor({ state: "detached" });
+      if (await which.count()) continue;
+      await page.reload();
+      await toEnd();
+      await page.waitForTimeout(500);
+    }
+    return closed;
+  };
+  const closeNotices = () => closeAll(notice);
+  const nextNotice = async () => {
+    const said = await notice.allInnerTexts();
+    keep(await connectAgent(host, { scope: "everything" }));
+    await expect.poll(async () => (await notice.allInnerTexts())[0] ?? said[0]).not.toBe(said[0]);
+    await page.waitForTimeout(300);
+  };
+
+  // The person gives the agent more and stops it at once, then again with the app opened anew,
+  // which says what the agent was given.
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await page.goto("/settings/external-agents/" + agent.id);
+  await page.locator(".settings-content .agent-options > summary").click();
+  await everything.click();
+  await toEnd();
+  await press("changed", "Stop");
+  await press("changed", "Resume");
+  await control("Stop").waitFor();
+  await page.reload();
+  await notice.getByText(/can now use everything you allow/).waitFor();
+  await control("Stop").waitFor();
+  await toEnd();
+  await pictures("changed-opened-again");
+  await press("changed, opened again", "Stop");
+  await press("changed, opened again", "Resume");
+
+  // The desktop app's own size first, without its sidebar and with it, then its smallest height,
+  // the narrowest wide window and a phone. The notice is in the middle of what the sidebar leaves.
+  for (const [width, height, sidebar] of [
+    [1360, 820, "closed"],
+    [1360, 820],
+    [901, 560],
+    [901, 820],
+    [1280, 800],
+    [390, 844],
+  ] as const) {
+    const size = `${width}x${height}${sidebar ? `-sidebar-${sidebar}` : ""}`;
+    await page.setViewportSize({ width, height });
+    await page.evaluate(
+      (closed) => localStorage.setItem("opensteer.sidebar-collapsed", String(closed)),
+      sidebar === "closed",
+    );
+    await page.goto("/settings/external-agents/" + agent.id);
+    await control("Stop").waitFor();
+    await closeNotices();
+    // At the end of the page, where Stop is, when a notice comes.
+    await toEnd();
+    await pictures(`${size}-1-no-notice`);
+    await nextNotice();
+    await pictures(`${size}-2-stop`);
+    // A taller notice must leave Stop in reach even before the person scrolls again.
+    await press(size, "Stop", true);
+    await control("Resume").waitFor();
+    await press(size, "Disconnect");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await press(size, "Resume");
+    await control("Stop").waitFor();
+  }
+  expect(covered).toEqual([]);
+
+  // Whoever reads the top of a page longer than its window stays there as a notice comes.
+  for (const [width, height] of [
+    [1360, 820],
+    [901, 560],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/settings/external-agents/" + agent.id);
+    await closeNotices();
+    await toEnd();
+    const content = page.locator(".settings-content");
+    expect(await content.evaluate((el) => el.scrollTop)).toBeGreaterThan(1);
+    await content.evaluate((el) => (el.scrollTop = 0));
+    const tall = await content.evaluate((el) => el.clientHeight);
+    await nextNotice();
+    expect(await content.evaluate((el) => el.clientHeight)).toBeLessThan(tall);
+    expect(await content.evaluate((el) => el.scrollTop)).toBe(0);
+  }
+
+  // Several notices in a low window: one stands, the others wait, and Settings keeps its half.
+  const cards = page.locator(".pop-up");
+  const settings = page.locator(".dialog--large");
+  const heightOf = (locator: Locator) => locator.evaluate((el: HTMLElement) => el.offsetHeight);
+  const disconnectFromNotice = async () => {
+    await notice.getByRole("button", { name: "Disconnect" }).click();
+    await page.locator(".dialog:not(.dialog--large) .btn--danger").click();
+  };
+  const settled = async (name: string) => {
+    await page.waitForTimeout(300);
+    await pictures(name);
+    const { height } = page.viewportSize()!;
+    expect(await heightOf(settings)).toBeGreaterThanOrEqual(Math.floor(height / 2));
+    for (const card of await cards.all()) {
+      const box = (await card.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+    }
+  };
+  await page.setViewportSize({ width: 901, height: 560 });
+  await page.goto("/settings/external-agents/" + agent.id);
+  await closeNotices();
+  // “My iPhone was added” stands already. This one couldn't be disconnected, which stands too.
+  await nextNotice();
+  await page.route("**/v1/rpc/commands.dispatch", (route) =>
+    route.continue({
+      postData: route
+        .request()
+        .postData()!
+        .replace(/"connectionId":"[^"]+"/, '"connectionId":"-"'),
+    }),
+  );
+  await disconnectFromNotice();
+  await cards.getByText("Couldn’t disconnect this agent").waitFor();
+  await page.unroute("**/v1/rpc/commands.dispatch");
+  // The next agent is disconnected, which a confirmation says over the notice of another one.
+  await nextNotice();
+  await nextNotice();
+  await toEnd();
+  await disconnectFromNotice();
+  const confirmation = cards.getByText("Agent disconnected");
+  await confirmation.waitFor();
+  await notice.waitFor();
+  await settled("901x560-several");
+  await press("901x560, several", "Stop", true);
+  await control("Resume").waitFor();
+  await press("901x560, several", "Resume");
+  await control("Stop").waitFor();
+  await confirmation.waitFor({ state: "hidden" });
+  expect(await cards.count()).toBe(1);
+  // Closed, the next one that waited comes, until none is left.
+  const waited = await closeAll(cards);
+  expect(waited.join("\n")).toMatch(/can now use[^]*Couldn’t disconnect[^]*My iPhone was added/);
+
+  // A confirmation alone moves nothing, and a press goes through it.
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await toEnd();
+  const content = page.locator(".settings-content");
+  const place = async () => [
+    await heightOf(settings),
+    await content.evaluate((el) => el.scrollTop),
+  ];
+  const before = await place();
+  await nextNotice();
+  await disconnectFromNotice();
+  await confirmation.waitFor();
+  await notice.waitFor({ state: "hidden" });
+  await page.waitForTimeout(300);
+  expect(await place()).toEqual(before);
+  await pictures("1360x820-confirmation");
+  await press("1360x820, confirmation", "Stop", true);
+  await control("Resume").waitFor();
+  await confirmation.waitFor();
+  await press("1360x820, confirmation", "Resume");
+  await control("Stop").waitFor();
+
+  // A window lower than the app's own: the notice scrolls inside, and its buttons stay in reach.
+  for (const height of [400, 260]) {
+    await page.setViewportSize({ width: 901, height });
+    await toEnd();
+    await nextNotice();
+    await settled(`901x${height}`);
+    await notice.getByRole("button", { name: "Disconnect" }).click({ trial: true });
+    if (height === 260)
+      expect(await notice.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await press(`901x${height}`, "Stop", true);
+    await control("Resume").waitFor();
+    await press(`901x${height}`, "Resume");
+    await control("Stop").waitFor();
+    await closeNotices();
+  }
+  expect(covered).toEqual([]);
+}, 180000);
 
 it("keeps connected agents inside their selection and asks separately about changes", async (ctx) => {
   const {
@@ -1209,3 +1503,137 @@ it("answers a waiting account card after restarting the Home process", async (ct
     result: { execution: { value: { ok: true, value: [work] } } },
   });
 }, 180000);
+
+it("keeps controls reachable while notices wait on Home and in Settings", async (ctx) => {
+  const { host, keep, page } = await openHome(ctx);
+  const agent = keep(await connectAgent(host, { scope: "everything" }));
+  const failures: string[] = [];
+  const notice = page.locator(".pop-up").first();
+  for (const route of ["/settings/external-agents/" + agent.id, "/"]) {
+    await page.goto(route);
+    await notice.waitFor();
+    const settings = route !== "/";
+    if (settings) {
+      await page.locator(".settings-content").getByText("Stop", { exact: true }).waitFor();
+    } else {
+      const editor = page.locator("[contenteditable=true],textarea").first();
+      if (await editor.isVisible()) await editor.fill("Check the report");
+    }
+    for (const [width, height, inset, scale] of [
+      [1440, 800, 0, 100],
+      [901, 560, 0, 100],
+      [900, 560, 0, 100],
+      [390, 844, 330, 100],
+      [320, 568, 260, 100],
+      [320, 568, 0, 150],
+      [320, 450, 0, 100],
+      [390, 360, 0, 100],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        ({ inset, scale }) => {
+          document.documentElement.style.fontSize = scale + "%";
+          Object.defineProperty(window.visualViewport, "height", {
+            configurable: true,
+            value: innerHeight - inset,
+          });
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        },
+        { inset, scale },
+      );
+      await page.waitForTimeout(350);
+      if (settings)
+        await page.locator(".settings-content").evaluate((el) => (el.scrollTop = el.scrollHeight));
+      const name = [settings ? "settings" : "home", width, height, inset, scale].join("-");
+      const hits = await page.evaluate(() =>
+        Array.from(document.querySelectorAll("button,summary,[contenteditable=true]")).flatMap(
+          (el) => {
+            const r = el.getBoundingClientRect(),
+              x = r.x + r.width / 2,
+              y = r.y + r.height / 2;
+            if (!r.width || !r.height || el.closest(".pop-up")) return [];
+            if (document.querySelector(".settings-content") && !el.closest(".settings-content"))
+              return [];
+            if (!document.elementsFromPoint(x, y).some((hit) => el.contains(hit))) return [];
+            return document.elementFromPoint(x, y)?.closest(".pop-up")
+              ? [el.getAttribute("aria-label") || el.textContent || el.className]
+              : [];
+          },
+        ),
+      );
+      if (!settings && width <= 900) expect(await page.locator(".pop-up").count()).toBe(1);
+      if (settings && (inset || width === 320)) {
+        const stop = page.locator(".settings-content").getByText("Stop", { exact: true });
+        const box = (await stop.boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(height - inset);
+      }
+      if (!settings && height - inset <= 360) {
+        // A clipped button can be absent from elementsFromPoint altogether.
+        for (const label of ["Attach", /^Agent and model/, "Start task"]) {
+          const button = page.getByRole("button", { name: label, exact: true });
+          const reachable = await button.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            return el.contains(
+              document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            );
+          });
+          if (!reachable) failures.push(name + " clipped " + label);
+        }
+      }
+      if (hits.length) failures.push(name + " " + hits.join(","));
+      if (artifacts)
+        await page.screenshot({
+          path: join(artifacts, name + ".png"),
+          clip: { x: 0, y: 0, width, height: height - inset },
+        });
+      if (settings && height - inset <= 450) {
+        for (const label of ["Ask me", "Don’t ask", "Connection details"]) {
+          await page
+            .locator(".settings-content")
+            .getByText(label, { exact: true })
+            .click({ trial: true, timeout: 3000 });
+        }
+      }
+    }
+  }
+  expect(failures).toEqual([]);
+}, 120000);
+
+it("pauses a Settings confirmation while the pointer rests on its words", async (ctx) => {
+  const { host, keep, page } = await openHome(ctx);
+  const agent = keep(await connectAgent(host, { scope: "everything" }));
+  await page.goto("/settings/external-agents/" + agent.id);
+  const notice = page.locator('.pop-up[data-layout="agent-access"]');
+  await notice.waitFor();
+  keep(await connectAgent(host, { scope: "everything" }));
+  await page.waitForTimeout(500);
+  const disconnect = notice.last().getByRole("button", { name: "Disconnect" });
+  await disconnect.focus();
+  await page.keyboard.press("Enter");
+  await page.locator(".dialog:not(.dialog--large) .btn--danger").click();
+  const confirmation = page.locator(".pop-up").getByText("Agent disconnected");
+  await confirmation.waitFor();
+  await page.waitForTimeout(400);
+  const box = (await confirmation.boundingBox())!;
+  await page.mouse.move(box.x + 12, box.y + box.height / 2);
+  if (artifacts) await page.screenshot({ path: join(artifacts, "hover.png") });
+  await page.waitForTimeout(5000);
+  expect(await confirmation.isVisible()).toBe(true);
+  await page.mouse.move(0, 0);
+  await confirmation.waitFor({ state: "hidden", timeout: 10000 });
+}, 60000);
+
+it("leaves the Attach menu available with a notice on screen", async (ctx) => {
+  const { host, keep, page } = await openHome(ctx);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const attach = page.getByRole("button", { name: "Attach", exact: true });
+  await attach.waitFor();
+  keep(await connectAgent(host, { scope: "everything" }));
+  await page.locator('.pop-up[data-layout="agent-access"]').first().waitFor();
+  await attach.click({ timeout: 3000 });
+  const files = page.getByRole("menuitem", { name: /Photos & files/ });
+  await page.waitForTimeout(400);
+  if (artifacts) await page.screenshot({ path: join(artifacts, "attach.png") });
+  await files.click({ trial: true, timeout: 2000 });
+}, 60000);

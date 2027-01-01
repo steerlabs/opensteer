@@ -70,6 +70,8 @@ function context(signal = new AbortController().signal): DirectOperationContext 
     signal,
     deadline: Date.now() + 60_000,
     workingIn: vi.fn(),
+    committedStep: vi.fn(),
+    beforeBrowserCommand: async () => {},
     recheck: async () => {},
   } as unknown as DirectOperationContext;
 }

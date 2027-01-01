@@ -354,6 +354,40 @@ describe("the command table", () => {
     expect(gives("harness.install", {})).toBeNull();
     expect(gives("device.exit.enable", {})).toMatch(/internet address\.$/u);
     expect(gives("thread.input.edit", {})).toBe("The changed message would be sent as yours.");
+    expect(commandTitles["browser.session.sign-in"]).toContain("a browser your agents use");
+    expect(gives("browser.session.sign-in", {})).toBeNull();
+    // Owner-authority sentence on automations: only on lineage-bearing faces with runsAsOwner.
+    const macPlace = { where: "on your Mac", name: null, as: "you" } as const;
+    expect(
+      commandGives({ type: "trigger.status.set", status: "active" } as never, 2, null, {
+        runsAsOwner: true,
+      }),
+    ).toBe("It will still use your access.");
+    for (const [status, face] of [
+      ["paused", 0],
+      ["archived", 1],
+    ] as const) {
+      expect(
+        commandGives({ type: "trigger.status.set", status } as never, face, null, {
+          runsAsOwner: true,
+        }),
+      ).toBeNull();
+    }
+    expect(
+      commandGives({ type: "trigger.update", input: { name: "Renamed" } } as never, 0, macPlace, {
+        runsAsOwner: true,
+      }),
+    ).toBeNull();
+    expect(
+      commandGives(
+        { type: "trigger.update", input: { script: { text: "ok" } } } as never,
+        1,
+        macPlace,
+        { secretCount: 2, runsAsOwner: true },
+      ),
+    ).toBe(
+      "Its script runs on your Mac, as you. The new script receives this automation's 2 secrets. It will still use your access.",
+    );
   });
 
   it("says for every command whether a throw can mean it happened, from its handler (X1)", () => {

@@ -13,6 +13,7 @@ import {
   VStack,
 } from "@expo/ui/swift-ui";
 import {
+  accessibilityHidden,
   accessibilityHint,
   accessibilityLabel,
   autocorrectionDisabled,
@@ -25,6 +26,7 @@ import {
   dynamicTypeSize,
   keyboardType,
   monospacedDigit,
+  opacity,
   textContentType,
   tint,
 } from "@expo/ui/swift-ui/modifiers";
@@ -176,7 +178,20 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         <ErrorText detail={props.code.error} />
       </Section>
 
-      <Section>
+      <Section
+        footer={
+          <Text
+            modifiers={[
+              font({ textStyle: "footnote" }),
+              secondary,
+              opacity(props.allowAgain ? 1 : 0),
+              accessibilityHidden(!props.allowAgain),
+            ]}
+          >
+            {agentWords("consent.allowAgain")}
+          </Text>
+        }
+      >
         {props.warning ? (
           <Text modifiers={[font({ textStyle: "footnote", weight: "semibold" })]}>
             {props.warning}

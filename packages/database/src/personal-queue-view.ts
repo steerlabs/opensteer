@@ -7,7 +7,7 @@ import {
 import type { WaitingInputView } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
-import { activeRunQueue, mapActiveRunQueueRows } from "./personal-overlay-store.js";
+import { mapActiveRunQueueRows } from "./personal-overlay-store.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
 import { readThreadInputQueue } from "./thread-inbox.js";
@@ -15,13 +15,7 @@ import { readThreadInputQueue } from "./thread-inbox.js";
 type Tx = PersonalMutationTransaction;
 
 /** The owner's view of a task's Run queue and waiting messages, shared by the feed and snapshots. */
-export async function threadQueueView(
-  tx: Tx,
-  threadId: ThreadId,
-  revision: string,
-  /** The task's queued and running Runs, when the caller already read them in this cut. */
-  activeRuns?: Awaited<ReturnType<typeof activeRunQueue>>,
-) {
+export async function threadQueueView(tx: Tx, threadId: ThreadId, revision: string) {
   // Read once and handed to the waiting-input read, which then needs neither it nor the owner.
   const thread = await tx
     .selectFrom("threads")
@@ -30,28 +24,24 @@ export async function threadQueueView(
     .where("removedAt", "is", null)
     .executeTakeFirst();
   if (!thread) return null;
-  const activeRunRows =
-    activeRuns === undefined
-      ? await tx
-          .selectFrom("runs")
-          .selectAll()
-          .where("threadId", "=", threadId)
-          .where("status", "in", nonTerminalRunStatuses)
-          .orderBy("runOrdinal")
-          .limit(2)
-          .execute()
-      : undefined;
-  const runs = activeRuns ?? mapActiveRunQueueRows(activeRunRows!);
+  const activeRunRows = await tx
+    .selectFrom("runs")
+    .selectAll()
+    .where("threadId", "=", threadId)
+    .where("status", "in", nonTerminalRunStatuses)
+    .orderBy("runOrdinal")
+    .limit(2)
+    .execute();
   const waiting = await readThreadInputQueue(tx, {
     threadId,
     requestedBy: thread.createdBy,
     thread,
-    ...(activeRunRows ? { activeRuns: activeRunRows } : {}),
+    activeRuns: activeRunRows,
   });
   return {
     queue: {
       revision,
-      runs,
+      runs: mapActiveRunQueueRows(activeRunRows),
       paused: thread.inputQueuePaused,
       steerRunId: waiting.steerRunId,
       inputs: waiting.items.map(({ message }) => message.id),

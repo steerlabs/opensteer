@@ -1783,6 +1783,12 @@ export class HttpHostClient {
     };
   }
 
+  prefetchThread(threadId: string): void {
+    if (this.#disposed) return;
+    const id = ThreadIdSchema.safeParse(threadId);
+    if (id.success) this.#stream.prefetchThread({ kind: "thread", threadId: id.data });
+  }
+
   warmThreadCheckpoint(threadId: string): void {
     if (this.#disposed) return;
     const id = ThreadIdSchema.safeParse(threadId);
@@ -3147,6 +3153,13 @@ export class HttpHostClient {
           harnesses: mergeResourceRows(
             append ? snapshot.harnesses : [],
             data.harnesses.map(({ config, ...harness }) => ({
+              // Older Homes identify this account only in its config and refuse every switch.
+              ...(config &&
+              typeof config === "object" &&
+              "includedAi" in config &&
+              config.includedAi === true
+                ? { includedAi: "managed" as const }
+                : {}),
               ...harness,
               ...harnessEndpoint(config),
             })),
@@ -6003,12 +6016,13 @@ export class HttpHostClient {
   }
 
   async #diagnoseHandshake(signal?: AbortSignal): Promise<HostClientRequestError | undefined> {
-    if (this.#handshakeDiagnostic || Date.now() < this.#handshakeDiagnosticAfter) return undefined;
+    if (this.#handshakeDiagnostic || performance.now() < this.#handshakeDiagnosticAfter)
+      return undefined;
     const cooldownMs =
       this.#realtimeLiveness?.diagnosticCooldownMs ?? handshakeDiagnosticCooldownMs;
     const diagnostic = { controller: new AbortController(), explicit: signal !== undefined };
     this.#handshakeDiagnostic = diagnostic;
-    this.#handshakeDiagnosticAfter = Date.now() + cooldownMs;
+    this.#handshakeDiagnosticAfter = performance.now() + cooldownMs;
     const generation = this.#sessionGeneration;
     const deadline = new HostResponseDeadline(
       signal
@@ -6080,7 +6094,7 @@ export class HttpHostClient {
       deadline.dispose();
       if (this.#handshakeDiagnostic === diagnostic) {
         this.#handshakeDiagnostic = undefined;
-        this.#handshakeDiagnosticAfter = resetCooldown ? 0 : Date.now() + cooldownMs;
+        this.#handshakeDiagnosticAfter = resetCooldown ? 0 : performance.now() + cooldownMs;
       }
     }
     return undefined;
@@ -6143,7 +6157,7 @@ export class HttpHostClient {
       attempt.signal.throwIfAborted();
     }
     this.#socket = socket;
-    this.#lastRealtimeFrameAt = Date.now();
+    this.#lastRealtimeFrameAt = performance.now();
     this.#writing = false;
     this.#sendsParts = false;
     if (attempt.attempt === 0) this.#silences = 0;
@@ -6164,7 +6178,7 @@ export class HttpHostClient {
       clearTimeout(this.#attachDeadline);
       const remaining = Math.min(
         attachDeadlineMs,
-        attachStartedAt + maxAttachDurationMs - Date.now(),
+        attachStartedAt + maxAttachDurationMs - performance.now(),
       );
       if (remaining <= 0) {
         if (this.#socket === socket)
@@ -6187,7 +6201,7 @@ export class HttpHostClient {
       clearTimeout(this.#openDeadline);
       this.#openDeadline = undefined;
       this.#silences = 0;
-      attachStartedAt = Date.now();
+      attachStartedAt = performance.now();
       armAttachDeadline();
       let waited: ReturnType<typeof setTimeout> | undefined;
       const ready = new Promise<void>((resolve) => {
@@ -6235,7 +6249,7 @@ export class HttpHostClient {
     socket.addEventListener("message", ({ data: received }) => {
       if (this.#socket !== socket || handshakeFailed || typeof received !== "string") return;
       this.#framesReceived++;
-      if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
+      if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = performance.now();
       let data = received;
       if (partsLeft > 0) {
         // Counted as they come: nothing past the limit is kept or joined.

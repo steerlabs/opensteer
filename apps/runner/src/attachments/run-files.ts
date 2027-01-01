@@ -241,10 +241,25 @@ export class RunFiles {
           name: string;
         }) => {
           const installed = await this.install(file, directory, linked, false);
-          const name = stagedFileName(file.name, names);
-          await rename(installed, join(directory, name));
-          await rmdir(dirname(installed));
-          names.push(name);
+          // Let the destination disk decide which spellings name the same file before
+          // rename can replace a previous copy (case and composed accents on a Mac).
+          const taken = [...names];
+          for (;;) {
+            const name = stagedFileName(file.name, taken);
+            const target = join(directory, name);
+            try {
+              await (await open(target, "wx", 0o600)).close();
+            } catch (error) {
+              if (!(error instanceof Error && "code" in error && error.code === "EEXIST"))
+                throw error;
+              taken.push(name);
+              continue;
+            }
+            await rename(installed, target);
+            await rmdir(dirname(installed));
+            names.push(name);
+            break;
+          }
         };
         if ("transfers" in files) {
           for (const transfer of files.transfers) await add(await this.download(transfer, linked));

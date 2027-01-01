@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessRead } from "@opensteer/client/access";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
@@ -226,7 +226,15 @@ async function render() {
     <MemoryRouter initialEntries={["/get-started"]}>
       <Routes>
         <Route element={entry} path="/get-started" />
-        <Route element={<p>Task home</p>} path="/" />
+        <Route
+          element={
+            <p>
+              Task home <Link to="/tasks/first">Open task</Link>
+            </p>
+          }
+          path="/"
+        />
+        <Route element={<p>First task</p>} path="/tasks/:threadId" />
         <Route element={<p>AI settings</p>} path="/settings/ai" />
       </Routes>
     </MemoryRouter>
@@ -540,6 +548,28 @@ it("keeps the step open with the reason when the choice cannot be saved", async 
     "Couldn't confirm this was saved.",
   );
   expect(button("Finish setup").disabled).toBe(false);
+});
+
+it("stays in the first task if the AI choice saves after skipping setup on this Mac", async () => {
+  strict = true;
+  const { access, bridge } = desktopBridge();
+  onThisMac(bridge, access);
+  atAiStep();
+  const save = Promise.withResolvers<void>();
+  shell.hostClient.rememberExecution.mockReturnValueOnce(save.promise);
+  await mount();
+
+  await act(async () => button("Finish setup").click());
+  expect(button("Finishing…").disabled).toBe(true);
+  await act(async () => button("Skip for now").click());
+  await act(async () =>
+    container.querySelector<HTMLAnchorElement>('a[href="/tasks/first"]')!.click(),
+  );
+  expect(container.textContent).toBe("First task");
+
+  await act(async () => save.resolve());
+  expect(container.textContent).toBe("First task");
+  expect(shell.hostClient.finishAiSetup).toHaveBeenCalledOnce();
 });
 
 it("goes straight from the AI step into Home on a Mac without up-front permissions or phone steps", async () => {

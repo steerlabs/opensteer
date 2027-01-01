@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createId, harnessUsageLimitFailureCode, RunIdSchema } from "@opensteer/core";
 import type { HostClient, HostSnapshot, RunEntry, ThreadSummary } from "@opensteer/client/host";
 import { client, click, mount, until } from "./workspace/workspace.interaction.test-support.js";
@@ -11,8 +11,8 @@ const threadId = "thr_00000000-0000-4000-8000-000000000004";
 const runId = RunIdSchema.parse("run_00000000-0000-4000-8000-0000000000aa");
 const day = 24 * 60 * 60_000;
 
-async function openLimited(resetAt: string) {
-  const at = new Date(Date.now() - 60_000).toISOString();
+async function openLimited(resetAt: string, scheduled = false) {
+  const at = new Date(Math.min(Date.now(), Date.parse(resetAt)) - 60_000).toISOString();
   const stopped: RunEntry = {
     kind: "run",
     id: `run:${runId}`,
@@ -71,6 +71,7 @@ async function openLimited(resetAt: string) {
           inputQueuePaused: true,
           pendingRequests: 0,
           usageLimitResetAt: thread.usageLimitResetAt ?? resetAt,
+          ...(scheduled ? { limitRecovery: { runId, resetAt, autoResume: true } } : {}),
         };
   await mount(`/tasks/${threadId}`, {
     hostClient: (source) => {
@@ -155,7 +156,7 @@ it("waits in its own turn, and goes on when it is told to", async () => {
   // What is held cannot go on yet, so nothing says to press Resume.
   expect(words(".queued")).toContain("Include the card fees");
   expect(words(".queued")).toContain("Held");
-  expect(words(".queued")).not.toContain("press Resume");
+  expect(words(".queued")).not.toContain("Press Resume");
   expect(document.querySelector('[aria-label="Resume"]')).toBeNull();
   // Its row waits too; nothing there broke.
   expect(words(`${row} .side-task__work`)).toBe("Limited");
@@ -174,6 +175,25 @@ it("waits in its own turn, and goes on when it is told to", async () => {
   await click(action("Cancel auto-resume")!);
   await until("it stayed scheduled", () => expect(action("Resume at reset")).toBeDefined());
 });
+
+it.each([1_000, 60 * 60_000])(
+  "keeps Resume optional when auto-resume is %i ms overdue",
+  async (overdue) => {
+    await openLimited(new Date(Date.now() - overdue).toISOString(), true);
+    const resume = vi.spyOn(client, "resumeThreadInputQueue");
+    expect.soft(words(`${row} .side-task__work`)).toBe("Auto-resume pending");
+    expect.soft(words(".turn-notice__title")).toContain("Auto-resume pending");
+    expect(words(".queued")).toContain("Include the card fees");
+    expect.soft(words(".queued")).not.toContain("Press Resume");
+
+    const retry = document.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+    expect(retry).not.toBeNull();
+    await until("Resume stayed disabled", () => expect(retry!.disabled).toBe(false));
+    expect(resume).not.toHaveBeenCalled();
+    await click(retry!);
+    expect(resume).toHaveBeenCalledExactlyOnceWith(threadId, undefined);
+  },
+);
 
 it("offers Resume wherever it is offered once the limit has reset", async () => {
   await openLimited(new Date(Date.now() - 1_000).toISOString());

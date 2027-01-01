@@ -92,7 +92,7 @@ export function warmEngineIdleCap(totalMemoryBytes: number = runnerMemoryBytes()
 
 interface Idle {
   readonly engine: WarmEngine;
-  readonly timer: NodeJS.Timeout;
+  remove(): void;
 }
 
 /**
@@ -143,12 +143,11 @@ export class WarmEnginePool {
    * what the Thread's next Run is about to write again.
    */
   async take(threadId: ThreadId): Promise<WarmEngine | undefined> {
-    await this.#retiring.get(threadId);
+    // If nothing is retiring, take ownership before a drain can reclaim this session.
+    while (this.#retiring.has(threadId)) await this.#retiring.get(threadId);
     const idle = this.#idle.get(threadId);
-    if (!idle) return undefined;
-    this.#idle.delete(threadId);
-    clearTimeout(idle.timer);
-    return idle.engine;
+    idle?.remove();
+    return idle?.engine;
   }
 
   /**
@@ -167,35 +166,49 @@ export class WarmEnginePool {
     }
     const previous = this.#idle.get(engine.threadId);
     if (previous) {
-      this.#idle.delete(engine.threadId);
-      clearTimeout(previous.timer);
+      previous.remove();
       await this.#retireTracked(
         previous.engine,
         "Stopped because the task switched engine sessions.",
       );
     }
-    const timer = setTimeout(() => {
-      if (this.#idle.get(engine.threadId)?.timer !== timer) return;
-      if (this.#pinned(engine) && engine.session.usable !== false) {
-        timer.refresh();
-        return;
-      }
-      this.#idle.delete(engine.threadId);
+    // A shared process waiting for exit must not wait out the idle timer. Only
+    // the pool knows which conversations still have a program running.
+    const draining = engine.session?.engineDraining;
+    const expire = () => {
+      if (this.#idle.get(engine.threadId) !== idle) return;
+      idle.remove();
       void this.#retireTracked(
         engine,
         engine.session?.usable === false
           ? "Stopped because the engine became unavailable."
           : "Stopped because the engine was idle.",
       );
+    };
+    const onDrain = () => {
+      if (!this.#pinned(engine)) expire();
+    };
+    const timer = setTimeout(() => {
+      if (this.#pinned(engine) && engine.session.usable !== false) timer.refresh();
+      else expire();
     }, this.#idleMs);
     timer.unref();
-    this.#idle.set(engine.threadId, { engine, timer });
+    const idle: Idle = {
+      engine,
+      remove: () => {
+        this.#idle.delete(engine.threadId);
+        clearTimeout(timer);
+        draining?.removeEventListener("abort", onDrain);
+      },
+    };
+    this.#idle.set(engine.threadId, idle);
+    if (draining?.aborted) onDrain();
+    else draining?.addEventListener("abort", onDrain, { once: true });
     while (this.#idle.size > this.#maxIdle) {
-      const eligible = [...this.#idle].filter(([, entry]) => !this.#pinned(entry.engine));
+      const eligible = [...this.#idle.values()].filter((entry) => !this.#pinned(entry.engine));
       if (eligible.length <= this.#maxIdle) break;
-      const [threadId, oldest] = eligible[0]!;
-      this.#idle.delete(threadId);
-      clearTimeout(oldest.timer);
+      const oldest = eligible[0]!;
+      oldest.remove();
       await this.#retireTracked(oldest.engine, "Stopped to make room for another engine.");
     }
     if (options?.othersRunning === true) await this.relieveMemoryPressure(options.required);
@@ -228,12 +241,9 @@ export class WarmEnginePool {
     predicate: (engine: WarmEngine) => boolean,
     reason = "Stopped because the engine configuration changed.",
   ): Promise<void> {
-    const matching = [...this.#idle].filter(([, idle]) => predicate(idle.engine));
-    for (const [threadId, idle] of matching) {
-      this.#idle.delete(threadId);
-      clearTimeout(idle.timer);
-    }
-    await Promise.allSettled(matching.map(([, idle]) => this.#retireTracked(idle.engine, reason)));
+    const matching = [...this.#idle.values()].filter((idle) => predicate(idle.engine));
+    for (const idle of matching) idle.remove();
+    await Promise.allSettled(matching.map((idle) => this.#retireTracked(idle.engine, reason)));
   }
 
   /** Retires one Thread's engine, or waits for the retirement already under way. */

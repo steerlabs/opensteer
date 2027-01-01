@@ -369,6 +369,11 @@ async function request<Name extends keyof typeof hostApi>(
       });
       options.assertResponseCurrent?.(response);
       call?.signal?.throwIfAborted();
+      if (
+        metadata.sizeBytes !== bytes.byteLength ||
+        response.headers.get("x-opensteer-file-truncated") === "true"
+      )
+        throw new HostTransportError("unreachable");
       return {
         data: declaration.success.parse({
           bytes,

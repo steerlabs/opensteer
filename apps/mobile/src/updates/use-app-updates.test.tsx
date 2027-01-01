@@ -191,6 +191,36 @@ it("reports a failed tap and leaves the update button ready to retry", async () 
   expect(phone.open).not.toHaveBeenCalled();
 });
 
+it("keeps Update busy when the gate reopens and accepts a new tap after failure", async () => {
+  const check = Promise.withResolvers<{ isAvailable: boolean }>();
+  const tap = () => act(async () => host.querySelector("button")?.click());
+  phone.check.mockReturnValueOnce(check.promise);
+  await show();
+  expect(phone.check).toHaveBeenCalledOnce();
+  await tap();
+  expect(host.textContent).toBe("Updating…");
+
+  await show(null);
+  phone.foreground = false;
+  await show(null);
+  phone.foreground = true;
+  await show();
+  expect.soft(host.textContent).toBe("Updating…");
+  expect.soft(host.querySelector("button")?.disabled).toBe(true);
+  await tap();
+  await act(async () => check.reject(new Error("offline")));
+  expect(phone.check).toHaveBeenCalledTimes(1);
+  expect.soft(phone.alert).toHaveBeenCalledOnce();
+  expect(host.querySelector("button")?.disabled).toBe(false);
+
+  phone.check.mockResolvedValueOnce({ isAvailable: true });
+  await tap();
+  expect(phone.check).toHaveBeenCalledTimes(2);
+  expect(phone.fetch).toHaveBeenCalledOnce();
+  expect(phone.reload).toHaveBeenCalledOnce();
+  expect(phone.open).not.toHaveBeenCalled();
+});
+
 it("uses an already pending update immediately on an explicit tap", async () => {
   phone.state = { isUpdatePending: true, downloadedUpdate: { updateId: "ready" } };
   await show(null);

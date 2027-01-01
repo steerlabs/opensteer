@@ -92,7 +92,7 @@ it("attaches an app a release behind this Host, and tells one outside the window
   expect([78, 79, 80, 81, 82].map(refused)).toEqual([true, false, false, false, true]);
 });
 
-it("sends a notice as it is: only a scope's whole cut is compressed", () => {
+it("sends a notice without compression", () => {
   const { socket, registerConnection } = attach(minute);
   const { sink } = registerConnection.mock.calls[0]![0];
   void sink.send({ type: "host.pong", nonce: "n" });

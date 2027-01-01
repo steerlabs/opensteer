@@ -37,9 +37,9 @@ const socketSendLimit = 16;
 /**
  * What the app's socket offers to compress with (`permessage-deflate`). A task's cut is 20 to 50 KB
  * of JSON, which far from the Home takes two or three round trips where a tenth of it takes one.
- * Only `host.snapshot` is sent compressed: the same content as the reads in `compressedReads`,
- * under the same rule. Each message stands alone, and the small window keeps an open socket's
- * share of the Host's memory under 100 KB.
+ * Snapshots and their changes carry the same records as the reads in `compressedReads`.
+ * Each message stands alone. With no context takeover, ws skips small messages and the
+ * small window keeps an open socket's share of the Host's memory under 100 KB.
  */
 export const personalSocketCompression = {
   clientNoContextTakeover: true,
@@ -142,7 +142,9 @@ export function attachPersonalSocket(options: {
     return new Promise((resolve, reject) => {
       const aborted = () => reject(signal.reason);
       signal.addEventListener("abort", aborted, { once: true });
-      const compress = type === "host.snapshot";
+      const compress =
+        (type === "host.snapshot" || type === "host.changes") &&
+        socket.extensions.includes("permessage-deflate");
       const parts = options.sendsParts
         ? partsOf(data, compress ? socketCompressedPartLength : socketPartLength)
         : [data];

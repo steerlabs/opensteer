@@ -10,6 +10,7 @@ import {
   storedProposal,
   type CommandRequestStore,
   type DatabaseSchema,
+  type HarnessCatalogView,
 } from "@opensteer/database";
 import {
   interfaceChoice,
@@ -41,6 +42,8 @@ export interface ActionReaders {
     id: import("@opensteer/core").BrowserSourceId,
   ) => boolean;
   readonly interfaces?: (owner: UserId) => Promise<UiState>;
+  /** What an account's recorded catalog is worth now. */
+  readonly catalogs?: HarnessCatalogView | undefined;
   readonly pluginWebhooks?: (
     owner: UserId,
     pluginId: string,
@@ -377,8 +380,8 @@ export class PersonalActions {
     });
   }
 
-  #catalogs(ids: readonly HarnessInstanceId[]) {
-    return this.#database
+  async #catalogs(ids: readonly HarnessInstanceId[]) {
+    const rows = await this.#database
       .selectFrom("harnessInstances")
       .leftJoin("harnessCatalogs", (join) =>
         join
@@ -397,6 +400,16 @@ export class PersonalActions {
       ])
       .where("harnessInstances.id", "in", ids)
       .execute();
+    const recorded = rows.flatMap(({ id, environmentId, catalog }) =>
+      catalog ? [{ harnessInstanceId: id, environmentId, catalog }] : [],
+    );
+    const now = new Map(
+      ((await this.#read.catalogs?.read(recorded)) ?? recorded).map((row) => [
+        row.harnessInstanceId,
+        row.catalog,
+      ]),
+    );
+    return rows.map((row) => ({ ...row, catalog: now.get(row.id) ?? null }));
   }
 
   async #signInReady(target: EngineTarget) {

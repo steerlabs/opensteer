@@ -50,6 +50,11 @@ interface Moment {
  */
 const clockCheckMs = 5_000;
 
+interface AiLeasePreparation {
+  readonly switching: boolean;
+  readonly onRecorded?: () => Promise<void>;
+}
+
 export interface LeaseKeeperOptions {
   readonly state: MainComputerState;
   readonly account: Pick<MainComputerAccount, "lease"> &
@@ -91,7 +96,10 @@ export interface LeaseKeeperOptions {
    */
   readonly onWaitingCloudComputer?: (computer: WaitingCloudComputer | null) => void;
   /** Apply the included-AI lease policy before a lease can release waiting commands. */
-  readonly beforeAiLease?: (lease: string | undefined) => Promise<void>;
+  readonly beforeAiLease?: (
+    lease: string | undefined,
+    leased: boolean,
+  ) => Promise<void | AiLeasePreparation>;
   readonly onIncludedAi?: (lease: string | undefined) => void;
   /** The makers whose plan nobody can newly sign in to here, with every `current` answer. */
   readonly onAiPlansOff?: (plans: readonly string[]) => void;
@@ -507,6 +515,7 @@ export class MainComputerLeaseKeeper {
       answer.includedAi !== "waiting" &&
       answer.includedAi !== "ended";
     let preparedTurn: number | undefined;
+    let prepared: AiLeasePreparation = { switching: false };
     let workWaited: boolean | null;
     try {
       workWaited = await this.#exclusive(async () => {
@@ -514,9 +523,13 @@ export class MainComputerLeaseKeeper {
         if (this.#released || this.#closed || this.#superseded) return null;
         if (this.#options.beforeAiLease) {
           const turn = ++this.#aiTurn;
-          this.#aiWithoutLease = withoutLease;
+          this.#aiWithoutLease = withoutLease ?? this.#aiWithoutLease;
           preparedTurn = turn;
-          await this.#options.beforeAiLease(answer.includedAi);
+          const leased = this.#leaseEnd !== null && this.#until(this.#leaseEnd) > 0;
+          prepared = (await this.#options.beforeAiLease(answer.includedAi, leased)) ?? prepared;
+          // On a failed switch, settle the list under guest restrictions. On restart
+          // the guest marker can be the only record of those restrictions.
+          if (prepared.switching) this.#aiWithoutLease ??= "key-only";
           if (this.#released || this.#closed || this.#superseded) return null;
           inTime();
         }
@@ -544,6 +557,7 @@ export class MainComputerLeaseKeeper {
       if (preparedTurn !== undefined) {
         const keepPrepared =
           hasGrant &&
+          !prepared.switching &&
           !this.#released &&
           !this.#closed &&
           !this.#superseded &&
@@ -561,6 +575,7 @@ export class MainComputerLeaseKeeper {
     this.#options.onTransfer?.(answer.transfer, new Date(sent.wall));
     this.#options.onWaitingCloudComputer?.(answer.waitingCloudComputer ?? null);
     this.#options.onAiPlansOff?.(answer.aiPlansOff ?? []);
+    await prepared.onRecorded?.();
   }
 
   /** The lease ends here, durably, and the apps say Opensteer is paused. */

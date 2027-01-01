@@ -217,6 +217,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
   useMobileClient: () => ({
     drafts: {
       getKeyVersion: () => 0,
+      isRestoring: () => false,
       readDictatedText: () => null,
       readDraft: () => (geometry.draft === null ? null : { text: geometry.draft }),
       readDraftUnsaved: () => false,

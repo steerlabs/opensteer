@@ -17,6 +17,20 @@ import { pluginFailure, pluginTargetUnavailableReason } from "../plugins/engine-
 import { PluginServiceError } from "../plugins/plugin-service.js";
 
 export const internalToolFailureCode = "internal";
+export const uncertainMutationMessage =
+  "This change may have happened. Check the current state before retrying.";
+export const uncertainMutationNext =
+  "Check the current state first. If you passed an operationKey, reuse the same one if you retry; if you didn't, only retry after confirming the change didn't happen.";
+export const uncertainMutationEndedNext =
+  "Do not retry. Ask the person to check the current state before repeating the change.";
+
+export function uncertainCommandFailure(error: unknown): OperationOutcomeUnknown | undefined {
+  if (!(error instanceof OperationOutcomeUnknown)) return undefined;
+  return error.next
+    ? error
+    : new OperationOutcomeUnknown(uncertainMutationMessage, error.ending, uncertainMutationNext);
+}
+
 /**
  * Only text written for the caller reaches it. Anything else could carry a
  * query, a path or a provider's response, so it is logged instead. Whether a
@@ -37,7 +51,7 @@ export function agentToolFailure(
     return {
       code: "outcome_unknown",
       message: error.message,
-      next: "Observe before repeating an effectful call.",
+      next: error.next ?? "Observe before repeating an effectful call.",
       retryable: false,
     };
   if (error instanceof ToolBlockedError) return error.blocked;

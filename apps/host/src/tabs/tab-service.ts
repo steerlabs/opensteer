@@ -1227,6 +1227,10 @@ export class TabService implements TabServicePort {
       );
     } catch (error) {
       rollbackOpen?.();
+      if (actor.kind === "browser-binding" && write.kind === "page")
+        throw new OperationOutcomeUnknown(
+          "The browser opened the page but Opensteer could not register the tab.",
+        );
       throw error;
     }
     const meta = tabMutationMeta(result);
@@ -1285,6 +1289,8 @@ export class TabService implements TabServicePort {
       return { tab, layout: result.layout, ...(viewer ? { viewer } : {}) };
     } catch (error) {
       if (!meta.replayed) this.changed(ownerId);
+      if (actor.kind === "browser-binding")
+        throw new OperationOutcomeUnknown("The tab opened but its details could not be read.");
       throw error;
     }
   }
@@ -2440,9 +2446,15 @@ export class TabService implements TabServicePort {
       actor.kind === "run"
         ? await this.options.pages.bind(actor.claims, row)
         : await this.options.pages.bindBrowserScript!(actor, row);
-    const current = await this.#row(actor, tabId);
-    if (current.generation !== row.generation) conflict();
-    return binding;
+    try {
+      const current = await this.#row(actor, tabId);
+      if (current.generation !== row.generation) conflict();
+      return binding;
+    } catch (error) {
+      if (binding.reopened)
+        throw new OperationOutcomeUnknown("The tab reopened but its details could not be read.");
+      throw error;
+    }
   }
   async authorizeBind(claims: RunToolScope, tabId: TabId): Promise<void> {
     await this.#row({ kind: "run", claims }, tabId);

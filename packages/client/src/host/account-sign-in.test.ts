@@ -156,6 +156,7 @@ function fixture(
     },
     refresh: vi.fn(async () => undefined),
     rpc: {
+      "harness.catalog.refresh": vi.fn(async () => ({ ok: true as const, data: {} })),
       "harness.authentication.get": async (_input, call) => {
         questions += 1;
         await reach(call?.signal);
@@ -290,10 +291,12 @@ function fixture(
       catalogs = catalogs.map((item) => ({ ...item }));
       changed();
     },
-    updateCatalog(status: string, label?: string) {
+    updateCatalog(status: string, label?: string, detail?: string, retained = false) {
       if (label) connection.accountLabel = label;
       catalogs = catalogs.map((item) =>
-        item.harnessInstanceId === harness.id ? makeCatalog(status) : item,
+        item.harnessInstanceId === harness.id
+          ? { ...makeCatalog(status), ...(detail ? { detail } : {}), retained }
+          : item,
       );
       changed();
     },
@@ -711,6 +714,173 @@ describe("account completion", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  const keyChallenge = {
+    status: "pending",
+    challenge: { kind: "secret-input", inputLabel: "API key" },
+  } as const;
+
+  function keyFixture(existing = false) {
+    return fixture({
+      existing,
+      readyCatalog: false,
+      setupMethods: [
+        { kind: "secret-input", methodId: "api-key", label: "API key", inputLabel: "API key" },
+      ],
+      authentication: keyChallenge,
+    });
+  }
+
+  it.each([
+    ["authentication-required", "That API key was refused. Enter another key."],
+    ["unavailable", "Check your billing before trying again."],
+    ["error", "The provider couldn’t check this account. Try again."],
+  ] as const)(
+    "shows a fresh %s after saving a key and lets the person try again",
+    async (status, detail) => {
+      const scenario = keyFixture();
+      await flush();
+      scenario.status("connected", "ready");
+      await scenario.flow.submit("first-key");
+      scenario.reissueSnapshot();
+      expect(scenario.flow.getState()).toMatchObject({ kind: "preparing" });
+
+      await vi.advanceTimersByTimeAsync(100);
+      scenario.updateCatalog(status, undefined, detail);
+      await vi.advanceTimersByTimeAsync(15_000);
+      if (status !== "authentication-required") {
+        expect(scenario.flow.getState()).toMatchObject({ kind: "failed", message: detail });
+        const check = vi.mocked(scenario.client.rpc["harness.catalog.refresh"]);
+        // The Home refuses a sign-in on an unavailable account. Billing has
+        // been fixed, so checking the saved key again is enough.
+        check.mockImplementationOnce(async () => {
+          scenario.updateCatalog("ready");
+          return { ok: true, data: {} };
+        });
+        scenario.flow.retry();
+        await flush();
+        expect(check).toHaveBeenCalledWith({ environmentId, harnessInstanceId });
+        expect(scenario.slots).toHaveLength(1);
+      } else {
+        expect(scenario.flow.getState()).toMatchObject({
+          kind: "signing-in",
+          error: detail,
+          session: null,
+        });
+        scenario.challenge(keyChallenge);
+        scenario.flow.retry();
+        await flush();
+        expect(scenario.flow.getState()).toMatchObject({ session: { view: { kind: "pending" } } });
+        scenario.status("connected", "ready");
+        await scenario.flow.submit("second-key");
+        await vi.advanceTimersByTimeAsync(100);
+        scenario.updateCatalog("ready");
+      }
+      expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+      expect(scenario.accounts()).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("retries the saved key when an outage leaves only a previous catalog", async () => {
+    const scenario = keyFixture(true);
+    await flush();
+    scenario.updateCatalog("ready");
+    scenario.status("connected", "ready");
+    await scenario.flow.submit("replacement");
+    await vi.advanceTimersByTimeAsync(100);
+    scenario.updateCatalog("ready", undefined, "Service unavailable", true);
+    expect(scenario.flow.getState()).toMatchObject({
+      kind: "failed",
+      message: "The provider couldn’t check this key. Try again.",
+    });
+    scenario.flow.retry();
+    await vi.advanceTimersByTimeAsync(100);
+    scenario.updateCatalog("ready");
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+    expect(scenario.slots).toHaveLength(1);
+    expect(scenario.accounts()).toHaveLength(1);
+  });
+
+  it("accepts a freshly verified key after Home’s clock moves backwards", async () => {
+    const scenario = keyFixture(true);
+    await flush();
+    scenario.updateCatalog("ready");
+    vi.setSystemTime(Date.now() - 60_000);
+    scenario.status("connected", "ready");
+    await scenario.flow.submit("replacement");
+    await flush();
+    scenario.reissueSnapshot();
+    expect(scenario.flow.getState()).toMatchObject({ kind: "preparing" });
+    scenario.updateCatalog("ready");
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not confirm a saved key before a delayed refusal", async () => {
+    const scenario = keyFixture();
+    await flush();
+    scenario.status("connected", "ready");
+    await scenario.flow.submit("refused");
+    await vi.advanceTimersByTimeAsync(16_000);
+    scenario.updateCatalog("authentication-required", undefined, "The provider rejected this key.");
+    expect(scenario.flow.getState()).toMatchObject({
+      kind: "signing-in",
+      error: "The provider rejected this key.",
+    });
+  });
+
+  it("times out an unanswered key check without announcing success and retries it", async () => {
+    const scenario = keyFixture();
+    const checking = deferred<void>();
+    const refresh = vi.mocked(scenario.client.rpc["harness.catalog.refresh"]);
+    refresh.mockImplementationOnce(async () => {
+      await checking.promise;
+      return { ok: true, data: {} };
+    });
+    await flush();
+    scenario.status("connected", "ready");
+    await scenario.flow.submit("replacement");
+    await vi.advanceTimersByTimeAsync(100);
+    scenario.updateCatalog("ready");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(scenario.flow.getState()).toMatchObject({
+      kind: "failed",
+      message: expect.stringMatching(/try again/iu),
+    });
+    scenario.flow.retry();
+    await vi.advanceTimersByTimeAsync(100);
+    scenario.updateCatalog("ready");
+    checking.resolve();
+    await flush();
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(scenario.slots).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("accepts a working replacement when a check of the previous key lands during submit", async () => {
+    const scenario = keyFixture(true);
+    await flush();
+    const save = deferred<void>();
+    const dispatch = scenario.client.dispatch;
+    vi.spyOn(scenario.client, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "harness.authentication.submit") await save.promise;
+      return dispatch(command);
+    });
+    const submitting = scenario.flow.submit("replacement");
+    await vi.advanceTimersByTimeAsync(100);
+    scenario.updateCatalog("authentication-required", undefined, "The old key was rejected.");
+    scenario.status("connected", "ready");
+    save.resolve();
+    await submitting;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scenario.client.refresh).toHaveBeenCalledWith({ resources: ["harness-catalog"] });
+    scenario.updateCatalog("ready");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+  });
+
   it("finishes with no label after fifteen seconds even if refresh is stuck", async () => {
     const test = fixture({ readyCatalog: false });
     await flush();
@@ -865,6 +1035,27 @@ describe("account completion", () => {
     await test.flow.cancel();
   });
 
+  it("retires the key form when sign-in times out and lets Try again start a working one", async () => {
+    const test = keyFixture();
+    await flush();
+    expect(test.flow.getState()).toMatchObject({ session: { view: { kind: "pending" } } });
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(test.flow.getState()).toMatchObject({
+      error: expect.stringContaining("timed out"),
+      session: null,
+    });
+
+    test.flow.retry();
+    await flush();
+    expect(test.flow.getState()).toMatchObject({ session: { view: { kind: "pending" } } });
+    test.status("connected", "ready");
+    await test.flow.submit("made-up-key");
+    await vi.advanceTimersByTimeAsync(100);
+    test.updateCatalog("ready");
+    await flush();
+    expect(test.flow.getState()).toMatchObject({ kind: "done" });
+  });
+
   it("bounds watching even when the Runner never reconnects", async () => {
     const test = fixture();
     await flush();
@@ -962,6 +1153,65 @@ describe("account completion", () => {
     await flush();
     expect([...test.attempts]).toEqual(["other"]);
     await test.flow.cancel();
+  });
+
+  it("keeps a slow device sign-in alive past the preparation deadline", async () => {
+    const scenario = fixture({ holdBegin: true, catalogStatus: "preparing" });
+    await vi.advanceTimersByTimeAsync(55_000);
+    scenario.updateCatalog("authentication-required");
+    await vi.advanceTimersByTimeAsync(70_000);
+    scenario.resolveBegin();
+    await flush();
+    expect(scenario.flow.getState()).toMatchObject({ session: { view: { kind: "pending" } } });
+    scenario.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+    expect(scenario.slots).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejoins a live challenge even when its catalog takes 61 seconds", async () => {
+    const scenario = fixture({
+      existing: true,
+      catalogStatus: "preparing",
+      authentication: {
+        status: "pending",
+        methodId: "device",
+        connectionSlot: "primary",
+        challenge: {
+          kind: "device-code",
+          userCode: "ABCD-1234",
+          verificationUrl: "https://example.com/device",
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    scenario.updateCatalog("authentication-required");
+    await flush();
+    expect(scenario.flow.getState()).toMatchObject({
+      kind: "signing-in",
+      session: { userCode: "ABCD-1234" },
+    });
+    scenario.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(scenario.flow.getState()).toMatchObject({ kind: "done" });
+  });
+
+  it("ends a wait for missing account details and lets the same account try again", async () => {
+    const test = fixture({ catalogStatus: "preparing" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(test.flow.getState()).toMatchObject({
+      kind: "failed",
+      message: expect.stringMatching(/try again/iu),
+    });
+    expect(test.listeners()).toBe(0);
+    test.updateCatalog("authentication-required");
+    test.flow.retry();
+    await flush();
+    expect(test.accounts()).toHaveLength(1);
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in" });
+    await test.flow.cancel();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("waits on preparing catalogs and automatically imports a local credential", async () => {

@@ -180,6 +180,7 @@ export function holdsContent(draft: ComposerDraft): boolean {
 
 /** Whether two drafts say the same thing; being looked at is not an edit. */
 function sameDraft(first: ComposerDraft, second: ComposerDraft): boolean {
+  if (first.text !== second.text) return false;
   const content = ({ updatedAt: _updatedAt, revision: _revision, ...draft }: ComposerDraft) =>
     JSON.stringify(Object.entries(draft).sort(([a], [b]) => a.localeCompare(b)));
   return content(first) === content(second);
@@ -354,7 +355,10 @@ export function createComposerDraftStore(
       ]);
     const revision = preserveRevision
       ? draft.revision
-      : previous && previous.editId === draft.editId && payload(previous) === payload(draft)
+      : previous &&
+          previous.editId === draft.editId &&
+          previous.text === draft.text &&
+          payload(previous) === payload(draft)
         ? previous.revision
         : undefined;
     const revised = {

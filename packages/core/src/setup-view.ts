@@ -62,6 +62,7 @@ export interface SetupViewMachineInput {
 
 export interface SetupViewInput {
   readonly homeKind: SetupHomeKind;
+  readonly guestComputer?: boolean;
   readonly viewer: SetupViewerSurface;
   readonly harnesses: readonly SetupViewHarnessInput[];
   readonly machines: readonly SetupViewMachineInput[];
@@ -121,6 +122,7 @@ function isPhoneMachine(machine: SetupViewMachineInput): boolean {
  * more devices, and OS permissions (shown factually as "Asked when needed" — never a checklist).
  */
 export function computeSetupView(input: SetupViewInput): SetupView {
+  const guest = input.guestComputer === true;
   const macNote = input.viewer === "phone" ? "On your Mac" : null;
   const readyHarnesses = input.harnesses.filter((harness) => harness.ready);
   const macMachines = input.machines.filter(isMacMachine);
@@ -211,7 +213,7 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     });
   }
 
-  if (input.homeKind === "cloud" && nonHomeMacs.length === 0) {
+  if (!guest && input.homeKind === "cloud" && nonHomeMacs.length === 0) {
     recommendedRows.push({
       id: "rec-add-mac",
       title: "Add your Mac",
@@ -224,7 +226,7 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     });
   }
 
-  if (!hasPhone) {
+  if (!guest && !hasPhone) {
     recommendedRows.push({
       id: "rec-phone",
       title: "Add your phone",
@@ -236,7 +238,7 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     });
   }
 
-  if (chromeConnectedCount === 0) {
+  if (!guest && chromeConnectedCount === 0) {
     recommendedRows.push({
       id: "rec-chrome",
       title: "Connect Chrome",
@@ -380,14 +382,16 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     }
   }
 
-  askedWhenNeededRows.push({
-    id: "perm:ios-data-apps",
-    title: "iPhone Calendar, Contacts, and Reminders",
-    detail: "Off by default and asked only the first time a task needs them",
-    status: "on-demand",
-    statusLabel: "Asked when needed",
-    target: "devices",
-  });
+  if (!guest || phoneMachines.length > 0) {
+    askedWhenNeededRows.push({
+      id: "perm:ios-data-apps",
+      title: "iPhone Calendar, Contacts, and Reminders",
+      detail: "Off by default and asked only the first time a task needs them",
+      status: "on-demand",
+      statusLabel: "Asked when needed",
+      target: "devices",
+    });
+  }
 
   const sections: SetupViewSection[] = [
     ...(readyRows.length > 0
@@ -411,12 +415,12 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     {
       id: "moreWays",
       title: "More ways to use Opensteer",
-      rows: moreWaysRows,
+      rows: guest ? moreWaysRows.filter((row) => row.target !== "passwords") : moreWaysRows,
     },
     {
       id: "moreDevices",
       title: "More devices",
-      rows: moreDevicesRows,
+      rows: guest ? [] : moreDevicesRows,
     },
     {
       id: "askedWhenNeeded",
@@ -429,6 +433,6 @@ export function computeSetupView(input: SetupViewInput): SetupView {
   return {
     homeKind: input.homeKind,
     viewer: input.viewer,
-    sections,
+    sections: sections.filter((section) => section.rows.length > 0),
   };
 }

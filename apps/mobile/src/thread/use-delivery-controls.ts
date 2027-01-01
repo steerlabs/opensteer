@@ -4,6 +4,7 @@ import {
   messageDeliveryStatusShown,
   type HostClient,
   type MessageDeliveryAction,
+  type MessageTakeBack,
   type TranscriptEntry,
 } from "@opensteer/client/host";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -21,10 +22,10 @@ export function useDeliveryControls(input: {
   readonly hostClient: HostClient;
   /** What the last action came to where the message itself is gone. */
   readonly onNotice: (line: ActionLineValue) => void;
-  /** The message is back in its draft. */
-  readonly onRestored?: ((key: string) => void) | undefined;
+  /** New task coordinates Edit with its shared first-message field. */
+  readonly onEdit?: (key: string) => Promise<MessageTakeBack>;
 }): MessageDeliveryControls {
-  const { entries, hostClient, onNotice, onRestored } = input;
+  const { entries, hostClient, onNotice, onEdit } = input;
   const outbox = hostMessageOutbox(hostClient);
   const pendingKeys = useMemo(() => {
     const held = entries.flatMap((entry) =>
@@ -61,8 +62,7 @@ export function useDeliveryControls(input: {
         // Edit moves the whole message, its files and quote too, into the draft
         // above any words there; the queue lets go of it only once it is saved.
         else if (action === "edit")
-          void outbox.restoreDraft(key).then((outcome) => {
-            if (outcome === "restored") onRestored?.(key);
+          void (onEdit ? onEdit(key) : outbox.restoreDraft(key)).then((outcome) => {
             note(key, presentMessageTakeBack(outcome));
           }, failed);
         else if (action === "remove") {
@@ -83,6 +83,6 @@ export function useDeliveryControls(input: {
       note: (key: string) => notes.get(key) ?? null,
       statusShown: (key: string) => heldMessages.current.get(key)?.shown ?? true,
     }),
-    [hostClient, note, notes, onNotice, onRestored, outbox],
+    [hostClient, note, notes, onNotice, onEdit, outbox],
   );
 }

@@ -115,7 +115,8 @@ export function ComputerMenu({
         <span className="picker__heading">Computer</span>
         {options.map((computer) => {
           const checked = computer.environmentId === selected?.environmentId;
-          const wakeable = allowWake && computer.canWakeWorkspace;
+          const wakeable =
+            allowWake && computer.canWakeWorkspace && computer.trafficRestUntil === undefined;
           const disabledRow = !checked && !wakeable && !canStartTaskOnComputer(computer);
           return (
             <button

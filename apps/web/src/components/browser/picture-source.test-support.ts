@@ -210,7 +210,11 @@ export function viewerPictures(): {
       });
     },
     poster(target) {
-      tell(target, (last) => (last.picture === "none" ? { ...last, picture: "poster" } : last));
+      tell(target, (last) =>
+        last.picture === "none"
+          ? { ...last, picture: "poster", posterSize: { width: 640, height: 400 } }
+          : last,
+      );
     },
   };
 }

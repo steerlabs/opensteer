@@ -8,12 +8,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { localTrafficReset } from "../computers/cloud-computer-copy.js";
+import { localTrafficReset, trafficRestLabel } from "../computers/cloud-computer-copy.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
 import { workspaceWakeNoticeText } from "../host/failure-text.js";
 import type { ThreadStartWait } from "../host/thread-activity.js";
 import {
+  canStartTaskOnComputer,
   wakesForTask,
   type ExecutionComputer,
   type WorkspaceDraftTarget,
@@ -61,9 +62,23 @@ export function useDraftComputer<Choice extends { readonly environmentId: string
   };
 }
 
-function wakeNotice(error: { code: string; reason?: string | undefined; message: string }) {
+interface WakeReply {
+  readonly notice?: string;
+  readonly trafficRestUntil?: string;
+}
+
+function wakeNotice(error: {
+  code: string;
+  message: string;
+  trafficRestUntil?: string | undefined;
+}): WakeReply | undefined {
   const notice = workspaceWakeNoticeText(error);
-  return notice ? localTrafficReset(notice) : undefined;
+  if (!notice) return;
+  const { trafficRestUntil } = error;
+  const rest = trafficRestLabel(trafficRestUntil);
+  return rest && trafficRestUntil
+    ? { notice: rest, trafficRestUntil }
+    : { notice: localTrafficReset(notice) };
 }
 
 const askAgainMs = 30_000;
@@ -80,23 +95,35 @@ export function useWakeForPerson(
   computer: ExecutionComputer | null,
   opens?: string,
 ) {
-  const environmentId = computer && wakesForTask(computer) ? computer.environmentId : null;
+  const checking = computer?.trafficRestUntil === null;
+  const environmentId =
+    computer && !computer.online && !computer.trafficRestUntil && canStartTaskOnComputer(computer)
+      ? computer.environmentId
+      : null;
   // Even the same computer can come back and fall asleep again before an old answer arrives.
   const sleep = useMemo(() => ({ client, environmentId }), [client, environmentId]);
   type Request = { sleep: typeof sleep; at: number };
+  const deferred = useRef<typeof sleep | null>(null);
   const asked = useRef<Request | null>(null);
   const pending = useRef<Request | null>(null);
-  const [answer, setAnswer] = useState<(Request & { notice?: string }) | null>(null);
+  const [answer, setAnswer] = useState<(Request & WakeReply) | null>(null);
   const current = answer?.sleep === sleep ? answer : null;
   // Bring back the manual wake action if the computer never connects. Never retry on a timer.
   useEffect(() => {
-    if (!current || current.notice) return;
-    const timer = setTimeout(() => setAnswer(null), wakeTimeoutMs);
+    if (!current || (current.notice && !current.trafficRestUntil)) return;
+    const delay = current.trafficRestUntil
+      ? Date.parse(current.trafficRestUntil) - Date.now()
+      : wakeTimeoutMs;
+    const timer = setTimeout(() => setAnswer(null), Math.min(delay, 86_400_000));
     return () => clearTimeout(timer);
   }, [current]);
   const wake = useCallback(() => {
     const { client, environmentId } = sleep;
-    if (!client || !environmentId) return;
+    if (!client || !environmentId || current?.trafficRestUntil) return;
+    if (checking) {
+      deferred.current = sleep;
+      return;
+    }
     const at = Date.now();
     if (asked.current?.sleep === sleep && at - asked.current.at < askAgainMs) return;
     const request = { sleep, at };
@@ -109,10 +136,16 @@ export function useWakeForPerson(
       .then((result) => {
         if (pending.current !== request) return;
         const notice = !result.ok && wakeNotice(result.error);
-        setAnswer(result.ok ? request : notice ? { ...request, notice } : null);
+        setAnswer(result.ok ? request : notice ? { ...request, ...notice } : null);
       })
       .catch(() => undefined);
-  }, [sleep]);
+  }, [checking, sleep, current?.trafficRestUntil]);
+  // Preserve a real press through the first read only for the very same sleep.
+  useEffect(() => {
+    if (checking) return;
+    if (deferred.current === sleep) wake();
+    deferred.current = null;
+  }, [checking, sleep, wake]);
   const opened = useEffectEvent(() => {
     const press = (globalThis.navigator as Partial<Navigator> | undefined)?.userActivation;
     if (!press || press.isActive) wake();
@@ -124,7 +157,8 @@ export function useWakeForPerson(
   return {
     wakeComputer: wake,
     waking: Boolean(current && !current.notice),
-    notice: current?.notice,
+    notice: computer?.trafficRestUntil !== undefined ? computer.detail : current?.notice,
+    trafficRestUntil: current?.trafficRestUntil,
     // A manual retry replaces this answer and any reply still in flight. Keep the typing cooldown.
     supersede: () => {
       pending.current = null;
@@ -180,12 +214,11 @@ export function useFileWakeNotice(
   return slow && waking !== null ? `${waking} ${afterWake}` : null;
 }
 
-interface WakeAttempt {
+interface WakeAttempt extends WakeReply {
   readonly client: HostClient;
   readonly scope: string;
   readonly target: string;
   readonly phase: "waiting" | "stopped" | "failed" | "timeout";
-  readonly notice?: string | undefined;
 }
 
 interface WakeNotice {
@@ -245,19 +278,38 @@ export function useWorkspaceWake(
       (!available && (!computer.online || !computer.canExecuteTasks || computer.agentsStopped)));
   // The picker can show a fallback while the draft still belongs elsewhere.
   // Opening or editing that draft must respect the same choice as Send.
-  const { wakeComputer, waking, notice, supersede } = useWakeForPerson(
+  const { wakeComputer, waking, notice, trafficRestUntil, supersede } = useWakeForPerson(
     client,
-    draft && scope && !replaced && !unavailable && current?.phase !== "stopped" ? computer : null,
+    draft &&
+      scope &&
+      !replaced &&
+      !unavailable &&
+      current?.phase !== "stopped" &&
+      !current?.trafficRestUntil
+      ? computer
+      : null,
     draft?.opens,
   );
   // A fresh answer to typing supersedes a failed manual attempt for the same draft.
-  const active = current !== null && (available || replaced) && !waking && !notice;
+  const active =
+    current !== null &&
+    (available || replaced) &&
+    computer?.trafficRestUntil === undefined &&
+    !waking &&
+    !notice;
 
   useEffect(() => {
     if (!active) {
       request.current = null;
       if (attempt) setAttempt(null);
       return;
+    }
+    if (current.trafficRestUntil) {
+      const timer = setTimeout(
+        () => setAttempt(null),
+        Math.min(Date.parse(current.trafficRestUntil) - Date.now(), 86_400_000),
+      );
+      return () => clearTimeout(timer);
     }
     if (current.phase !== "waiting") return;
     const timer = setTimeout(() => {
@@ -299,8 +351,16 @@ export function useWorkspaceWake(
         : {}),
     };
   }
+  if (computer?.trafficRestUntil !== undefined)
+    return {
+      sends: canStartTaskOnComputer(computer),
+      message: computer.detail,
+      ...(computer.trafficRestUntil === null ? { onWrite: wakeComputer } : {}),
+    };
   if (!available || !scope || !computer) return null;
   const sends = wakesForTask(computer);
+  if (trafficRestUntil || current?.trafficRestUntil)
+    return { sends, message: notice ?? current?.notice ?? null };
   if (current?.phase === "stopped")
     return {
       sends,
@@ -334,8 +394,8 @@ export function useWorkspaceWake(
     const pending: WakeAttempt = { client, scope, target, phase: "waiting" };
     request.current = pending;
     setAttempt(pending);
-    const finish = (phase: "stopped" | "failed", notice?: string) =>
-      setAttempt((value) => (value === pending ? { ...pending, phase, notice } : value));
+    const finish = (phase: "stopped" | "failed", reply?: WakeReply) =>
+      setAttempt((value) => (value === pending ? { ...pending, phase, ...reply } : value));
     void (async () => {
       try {
         const result = await client.rpc["machines.wakeWorkspace"]({

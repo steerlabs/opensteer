@@ -207,8 +207,22 @@ export function searchTaskMessages(
   return withPersonalReadTransaction(database, async (tx) => {
     await requirePersonalOwner(tx, ownerId);
     const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
-    const named = await tx
+    // Order the matching tasks before looking up their newest message. The limit stays
+    // after the join so a task with no published message doesn't take a place on the page.
+    const matchingTasks = tx
       .selectFrom("threads")
+      .select(["id", "title", "askedAt"])
+      .where("threads.createdBy", "=", ownerId)
+      .where("threads.removedAt", "is", null)
+      .where(sidebarTaskSql())
+      .where((eb) =>
+        eb.and(words.map((word) => sql<boolean>`strpos(lower(threads.title), ${word}) > 0`)),
+      )
+      .orderBy("threads.askedAt", (order) => order.desc().nullsLast())
+      .orderBy("threads.id", "desc")
+      .as("threads");
+    const named = await tx
+      .selectFrom(matchingTasks)
       .innerJoinLateral(
         (eb) =>
           eb
@@ -225,13 +239,8 @@ export function searchTaskMessages(
             .as("newest"),
         (join) => join.onTrue(),
       )
-      .where("threads.createdBy", "=", ownerId)
-      .where("threads.removedAt", "is", null)
-      .where(sidebarTaskSql())
-      .where((eb) =>
-        eb.and(words.map((word) => sql<boolean>`strpos(lower(threads.title), ${word}) > 0`)),
-      )
       .orderBy("threads.askedAt", (order) => order.desc().nullsLast())
+      .orderBy("threads.id", "desc")
       .limit(maxNamedTasks)
       .select(["threads.id as threadId", "threads.title", "newest.messageId", "newest.excerpt"])
       .execute();

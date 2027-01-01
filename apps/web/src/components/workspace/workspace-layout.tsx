@@ -85,6 +85,7 @@ export function WorkspaceLayout({
   const [room, setRoom] = useState(unmeasuredRoom);
   const [keptDock, keepDock] = useDockWidth();
   const keyboardInset = useVisualViewportKeyboardInset();
+  const shortWindow = useMediaQuery("(max-height: 560px)");
 
   const docked = work && !phone;
   const dockWidth = dockWidthIn(keptDock, room);
@@ -275,15 +276,28 @@ export function WorkspaceLayout({
     const at = settingsOpen
       ? settingsFill
         ? "head"
-        : "foot"
+        : "settings"
       : inToolbar
         ? "toolbar"
         : pathname === "/"
           ? "foot"
           : "head";
-    setPopUpPlacement?.(element ? { element, at } : null);
+    const short = shortWindow || keyboardInset > 0;
+    const compact = at === "foot" ? settingsFill || short : settingsOpen && settingsFill && short;
+    setPopUpPlacement?.(element ? { element, at, compact } : null);
     return () => setPopUpPlacement?.(null);
-  }, [dock.open, pathname, phone, setPopUpPlacement, settingsFill, settingsOpen, toolbar, work]);
+  }, [
+    dock.open,
+    keyboardInset,
+    pathname,
+    phone,
+    setPopUpPlacement,
+    settingsFill,
+    settingsOpen,
+    shortWindow,
+    toolbar,
+    work,
+  ]);
 
   // The conversation is the column with a title strip whenever it shows; a page alone keeps the
   // pill over the whole main column.

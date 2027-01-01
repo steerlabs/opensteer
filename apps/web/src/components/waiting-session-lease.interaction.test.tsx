@@ -77,6 +77,7 @@ function inputsOf(items: Item[], ownsSessionLease: boolean): WaitingInput[] {
 
 function fakeEditor(body: string): WaitingMessageEditor {
   return {
+    releaseLease: vi.fn(async () => undefined),
     cancel: vi.fn(async () => undefined),
     content: [{ text: body, type: "text" }],
     leaseId: "local-lease",

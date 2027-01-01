@@ -233,6 +233,7 @@ export function ShellConnectionPill({
   });
   const appUpdate = useAppUpdate({ active: needsUpdate });
   const notice = pillNotice(states[0]!, current, appUpdate);
+  const status = { gated, notice, ready: states[0]!.phase === "ready", source: current.key };
   // The details follow a listed connection once picked, back to this one when it recovers.
   const focusedIndex = Math.max(
     0,
@@ -281,7 +282,7 @@ export function ShellConnectionPill({
   if (!host)
     return (
       <>
-        <ConnectionPill details={shown} gated={gated} notice={notice} source={current.key} />
+        <ConnectionPill details={shown} {...status} />
         {appUpdate.dialog}
       </>
     );
@@ -290,17 +291,8 @@ export function ShellConnectionPill({
       {appUpdate.dialog}
       <span className="connection-pill-host" ref={setInline} />
       {/* Screen readers can say a live region again when it moves, so it stays here. */}
-      <ConnectionAnnouncement gated={gated} notice={notice} source={current.key} />
-      {createPortal(
-        <ConnectionPill
-          announce={false}
-          details={shown}
-          gated={gated}
-          notice={notice}
-          source={current.key}
-        />,
-        host,
-      )}
+      <ConnectionAnnouncement {...status} />
+      {createPortal(<ConnectionPill announce={false} details={shown} {...status} />, host)}
     </>
   );
 }

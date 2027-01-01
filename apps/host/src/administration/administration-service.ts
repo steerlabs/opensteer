@@ -55,6 +55,7 @@ export type AdministrationCaller =
 export type AdministrationDependencies = Pick<
   HostServerDependencies,
   | "authenticator"
+  | "includedAccount"
   | "store"
   | "commands"
   | "browser"
@@ -174,6 +175,7 @@ export class AdministrationService {
     actor: AdministrationActor,
     environmentIdInput: string,
     harnessInstanceId: HarnessInstanceId,
+    turningOff = false,
   ) {
     const environment = await this.admitHarnessManagement(actor, environmentIdInput);
     const current = await this.dependencies.store.getHarnessInstance(harnessInstanceId);
@@ -183,7 +185,10 @@ export class AdministrationService {
         message: "AI engine not found",
       });
     }
-    if (includedProfile(current.config)) {
+    if (
+      includedProfile(current.config) &&
+      !(turningOff && this.dependencies.includedAccount?.(environment.id) === "ended")
+    ) {
       throw new OpensteerError({
         code: "conflict",
         message: "Opensteer manages this AI.",
@@ -563,6 +568,10 @@ export class AdministrationService {
           actor,
           command.environmentId,
           command.harnessInstanceId,
+          caller.kind === "person" &&
+            !caller.readmit &&
+            command.type === "harness.enabled.set" &&
+            !command.enabled,
         );
         const harness = await dependencies.store.updateHarnessInstance({
           administration,

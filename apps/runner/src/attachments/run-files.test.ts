@@ -217,6 +217,27 @@ it("gives a plugin copies of a task's files by path, and takes the ones it hands
   ).rejects.toMatchObject({ code: "failed" });
 });
 
+it("delivers each selected file even when their names coincide on the plugin's disk", async () => {
+  const { files: base, root, workspace, access } = await fixture();
+  const files = new RunFiles({
+    ...base.options,
+    port: { withRunFiles: async (_execution, _signal, work) => await work(access) },
+  });
+  const paths = ["one/Grüße 📷.jpg", "two/grüße 📷.jpg", "three/Gru\u0308ße 📷.jpg"];
+  for (const path of paths) {
+    await mkdir(join(workspace, dirname(path)));
+    await writeFile(join(workspace, path), path);
+  }
+  const delivered = await files.callPlugin(
+    sentFiles(paths),
+    "send",
+    { given: join(root, "given"), taken: null },
+    access.signal,
+    async (args) => Promise.all((args.files as string[]).map((path) => readFile(path, "utf8"))),
+  );
+  expect(delivered).toEqual(paths);
+});
+
 it("keeps an accepted send accepted when the Run ends while the plugin sends", async () => {
   const { files: base, root, workspace, access } = await fixture();
   let run = new AbortController();

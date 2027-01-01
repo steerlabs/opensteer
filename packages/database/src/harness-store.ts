@@ -128,6 +128,18 @@ export interface HarnessCatalogRecord {
   readonly retained?: boolean | undefined;
 }
 
+/**
+ * What the recorded catalogs are worth now, where a rule outside the database decides it: the Home
+ * sets one on its store, and every reader there sees its answer.
+ */
+export interface HarnessCatalogView {
+  /** For a catalog somebody already read, inside a transaction for one. */
+  now(environmentId: EnvironmentId, catalog: HarnessInstanceCatalog): HarnessInstanceCatalog;
+  read<T extends Pick<HarnessCatalogRecord, "catalog" | "environmentId" | "harnessInstanceId">>(
+    rows: readonly T[],
+  ): Promise<readonly T[]>;
+}
+
 export interface HarnessCatalogRetentionMetadata {
   readonly lastReadyAt?: Date | null;
   readonly retained: boolean;

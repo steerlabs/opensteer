@@ -11,6 +11,7 @@ import {
   isServerMachine,
   type ComputerGlyph,
 } from "../computers/computers.js";
+import { workspaceTrafficNotice } from "../computers/cloud-computer-copy.js";
 import { deviceWords } from "../computers/devices-copy.js";
 import { deviceStoppedLabel, isDeviceStopped, isTemporaryComputer } from "../computers/devices.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
@@ -57,6 +58,8 @@ export interface ExecutionComputer {
   readonly canWakeWorkspace?: true;
   readonly managedWorkspace?: true;
   readonly returning?: string;
+  /** A pause through this instant, or null during the initial status read. See detail for display. */
+  readonly trafficRestUntil?: string | null | undefined;
   readonly detail: string;
   readonly environmentId: string;
   readonly glyph: ComputerGlyph;
@@ -273,7 +276,9 @@ export function canStartTaskOnComputer(computer: ExecutionComputer): boolean {
 }
 /** Asleep, and woken by the next task sent there. */
 export function wakesForTask(computer: ExecutionComputer): boolean {
-  return !computer.online && canStartTaskOnComputer(computer);
+  return (
+    !computer.online && computer.trafficRestUntil === undefined && canStartTaskOnComputer(computer)
+  );
 }
 
 export interface ComposerExecutionState {
@@ -410,11 +415,13 @@ export function toExecutionComputer(
   const agentsStopped = isDeviceStopped({
     agentsStoppedSince: environment.agentsStoppedSince ?? machine?.agentsStoppedSince ?? null,
   });
+  const trafficNotice = agentsStopped ? undefined : workspaceTrafficNotice(environment, now);
   return {
     agentsStopped,
     canExecuteTasks: environment.can.executeTasks,
+    ...(trafficNotice ? { trafficRestUntil: environment.trafficRestUntil } : {}),
     ...(environment.managedWorkspace ? { managedWorkspace: true } : {}),
-    ...(!environment.connected && environment.workspaceReturn
+    ...(!trafficNotice && !environment.connected && environment.workspaceReturn
       ? { returning: workspaceReturnLabel(environment.workspaceReturn) }
       : {}),
     ...(environment.can.wakeWorkspace &&
@@ -425,7 +432,7 @@ export function toExecutionComputer(
     configuredForTasks(environment, machine)
       ? { canWakeWorkspace: true }
       : {}),
-    detail: computerDetail(environment, machine, name, now),
+    detail: trafficNotice ?? computerDetail(environment, machine, name, now),
     environmentId: environment.id,
     glyph: machine ? computerGlyph(machine) : "computer",
     home: environment.kind === "main",

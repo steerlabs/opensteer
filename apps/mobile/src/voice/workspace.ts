@@ -13,6 +13,7 @@ import {
 } from "../client/thread-drafts.js";
 import { newTaskDraftId } from "../home/home-draft.js";
 import { openReferenceDestination } from "../markdown/open-reference.js";
+import { browserOrigin } from "../navigation-places.js";
 import { enterSide, navigationRef } from "../navigation-ref.js";
 import { presentedFrom } from "../navigation-presentations.js";
 import type { RootParamList } from "../navigation.js";
@@ -107,6 +108,15 @@ function focusedId(route: Route): string | undefined {
   return WorkspaceReferenceIdSchema.safeParse(candidate).data;
 }
 
+/** A tab can have the task's grid or All apps between it and the conversation. */
+function browserTask(input: MobileWorkspace, key: string) {
+  const { route, depth } = browserOrigin(input.state, key);
+  const data = params(route);
+  return route?.name === "Thread" && data.deploymentId === input.deploymentId
+    ? { threadId: data.threadId, depth }
+    : null;
+}
+
 /** Read the native stack, including Home's nested tab switcher and the screen beneath a sheet. */
 export function workspaceView(input: MobileWorkspace | null): ScreenView {
   const unavailable = { threadId: null, tabId: null, foreground: false };
@@ -130,13 +140,7 @@ export function workspaceView(input: MobileWorkspace | null): ScreenView {
     return unavailable;
 
   const tabId = base.name === "WorkspaceBrowser" ? paramsTabId(base.params) : null;
-  const below = tabId
-    ? state.routes.slice(0, index).findLast((route) => route.name !== "WorkspaceBrowser")
-    : undefined;
-  const under =
-    below?.name === "Thread" && params(below).deploymentId === deploymentId
-      ? params(below).threadId
-      : null;
+  const under = tabId ? browserTask(input, base.key)?.threadId : null;
   const beside = tabId ? input.items.get(base.key)?.threadId : undefined;
   const threadId =
     ThreadIdSchema.safeParse(
@@ -307,5 +311,13 @@ export function navigateWorkspace(
   }
   if (target.destination.kind === "tab")
     return show(deploymentId, { kind: "tab", tabId: target.destination.tabId });
+  if (target.destination.kind === "task" && view.tabId && view.viewKey) {
+    const origin = browserTask(input, view.viewKey);
+    // The common link handler already returns to a task immediately underneath.
+    if (origin && origin.depth > 1 && origin.threadId === target.destination.threadId) {
+      navigationRef.dispatch(StackActions.pop(origin.depth));
+      return true;
+    }
+  }
   return openReferenceDestination(navigationRef, deploymentId, view.threadId, target.destination);
 }

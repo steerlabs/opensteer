@@ -1,7 +1,22 @@
+import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { describe, expect, it } from "vitest";
-import { commandInputSchemas } from "../command-input.js";
+import { commandInputSchemas, compactCommandInput } from "../command-input.js";
 
 describe("a command's input schema (AD8)", () => {
+  it("keeps the parser's constraints on every command variant except opaque ID patterns", () => {
+    for (const type of Object.keys(commandTable) as CommandType[])
+      for (const selected of [false, true])
+        for (const schema of commandInputSchemas(type, [], selected)) {
+          const expected = JSON.stringify(schema, (key, value) => {
+            if (key === "$schema") return undefined;
+            if (key === "pattern" && /^\^[a-z]+_\[0-9a-f-?\]\{(?:8|36)\}/u.test(value))
+              return undefined;
+            return value;
+          });
+          expect(compactCommandInput(schema), type).toEqual(JSON.parse(expected));
+        }
+  });
+
   it("lists the same narrow proposal and account scope the command parser accepts", () => {
     const [attach] = commandInputSchemas("iphone.screen.attach");
     expect(attach).toMatchObject({

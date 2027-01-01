@@ -18,13 +18,12 @@ import {
   writtenForComputer,
 } from "@opensteer/client/host";
 import type { ClientScope } from "@opensteer/client/connections";
-import {
-  MessageContentSchema,
-  type ArtifactContentPart,
-  type CompactionSendChoice,
-  type ContentPart,
-  type PlaceContentPart,
-  type ThreadAccessMode,
+import type {
+  ArtifactContentPart,
+  CompactionSendChoice,
+  ContentPart,
+  PlaceContentPart,
+  ThreadAccessMode,
 } from "@opensteer/core";
 import {
   composerDraftKey,
@@ -156,7 +155,7 @@ export function restoreComposerDraft(
       editId: held?.editId,
       workspaceTarget: held?.workspaceTarget,
       quote,
-      pick,
+      pick: !start && command.freshContext ? { ...pick, freshContext: true } : pick,
       updatedAt: Date.now(),
       recoveredSendKeys: [...(held?.recoveredSendKeys ?? []), entry.localId].slice(-40),
     },
@@ -187,13 +186,13 @@ export interface PendingSubmission {
 
 function submissionContent(submission: PendingSubmission) {
   const text = submission.body.trim();
-  return MessageContentSchema.parse(
-    submission.content ?? [
-      ...(text ? [{ text, type: "text" as const }] : []),
-      ...(submission.places ?? []),
-      ...submission.attachments,
-    ],
-  );
+  // The outbox validates the whole command before saving it, including any manager greeting.
+  if (submission.content) return [...submission.content];
+  return [
+    ...(text ? [{ text, type: "text" as const }] : []),
+    ...(submission.places ?? []),
+    ...submission.attachments,
+  ];
 }
 
 /** Where and on what a new task starts. */

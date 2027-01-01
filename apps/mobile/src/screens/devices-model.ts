@@ -1,6 +1,7 @@
 import { accessCopy as words } from "@opensteer/client/access";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
+  cloudWords,
   computerGlyph,
   deviceChoice,
   deviceStoppedLabel,
@@ -89,6 +90,7 @@ export function deviceListSections(input: {
   readonly live: boolean;
   readonly noun: string;
   readonly home: HomeKindFact;
+  readonly offerApps: boolean | null;
   readonly environments?: MainComputerFacts["environments"];
   readonly deploymentName: string;
   readonly now?: Date;
@@ -151,8 +153,8 @@ export function deviceListSections(input: {
     };
   };
   const computerRows = screen.computers.filter((device) => !device.main).map(row);
-  const thisPhoneInList = screen.phones.some((device) => device.thisDevice);
-  const syntheticHere: DeviceListRow[] = thisPhoneInList
+  const skipSetup = !input.offerApps || screen.phones.some((device) => device.thisDevice);
+  const syntheticHere: DeviceListRow[] = skipSetup
     ? []
     : input.here.state === "elsewhere"
       ? [
@@ -194,7 +196,7 @@ export function deviceListSections(input: {
     {
       key: "main",
       title: deviceWords("devices.section.main"),
-      footer: words.devicesNote,
+      footer: input.offerApps === false ? cloudWords("cloud.web.guest") : words.devicesNote,
       rows: [mainRow],
     },
     ...(phoneRows.length + computerRows.length > 0

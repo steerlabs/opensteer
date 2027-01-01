@@ -426,9 +426,10 @@ function WaitingEditor(props: {
   const { edit, editing } = props;
   const { draft } = edit;
   const { files } = editing;
-  const shelf = useAnswerShelf(files.items, files.notice, edit.phase === "saving");
+  const checking = edit.phase === "saving" || edit.phase === "unconfirmed";
+  const shelf = useAnswerShelf(files.items, files.notice, checking);
   const input = editing.field;
-  const locked = edit.phase === "saving" || edit.draft.loading;
+  const locked = checking || edit.draft.loading;
   const notice = editNotice(edit);
   // Android drops a keyboard asked for while the menu that opened this still
   // holds the window, and focusing a field that already has focus does
@@ -454,7 +455,7 @@ function WaitingEditor(props: {
       <AnswerFileShelf
         files={files}
         hostClient={props.hostClient}
-        sending={edit.phase === "saving"}
+        sending={checking}
         shelf={shelf}
       />
       <View style={[styles.editBubble, locked && styles.editBubbleLocked]}>
@@ -488,9 +489,11 @@ function WaitingEditor(props: {
         </AttachMenu>
         {notice === null ? (
           <AppText role="caption" tone="muted">
-            {edit.phase === "opening" || edit.phase === "away"
-              ? "Opening…"
-              : "Waits while you edit"}
+            {edit.phase === "saving"
+              ? "Saving…"
+              : edit.phase === "opening" || edit.phase === "away"
+                ? "Opening…"
+                : "Waits while you edit"}
           </AppText>
         ) : (
           <View accessibilityLiveRegion="polite" accessibilityRole="alert" style={styles.notice}>
@@ -520,6 +523,7 @@ function editNotice(edit: WaitingEdit): {
   readonly text: string;
   readonly tone: "danger" | "soft";
 } | null {
+  if (edit.phase === "saving") return null;
   if (edit.failure !== null)
     return {
       action:

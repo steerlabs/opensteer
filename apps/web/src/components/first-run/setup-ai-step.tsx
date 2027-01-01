@@ -132,6 +132,15 @@ export function SetupAiStep({
   });
   const viewedRef = useRef(false);
 
+  // Saving the choice can outlive this step. A late reply mustn't take someone back to Home.
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!emitTelemetry || viewedRef.current) return;
     viewedRef.current = true;
@@ -232,6 +241,7 @@ export function SetupAiStep({
         { label: "save this", done: "saved", happened: "this was saved" },
         () => hostClient.rememberExecution({ selection }),
       );
+      if (!active.current) return;
       if (emitTelemetry) {
         recordDesktopTelemetry(
           { name: "onboarding_step", properties: { step: "ai", action: "completed" } },
@@ -241,6 +251,7 @@ export function SetupAiStep({
       void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
       onNext();
     } catch (reason) {
+      if (!active.current) return;
       if (emitTelemetry) {
         recordDesktopTelemetry(
           {
@@ -256,6 +267,7 @@ export function SetupAiStep({
   }
 
   function skip() {
+    active.current = false;
     if (emitTelemetry) {
       recordDesktopTelemetry(
         {

@@ -66,8 +66,9 @@ room_for_trial() {
     if ((trial_seconds > 900)); then trial_seconds=900; fi
   fi
   # The restored database, indexes and WAL coexist with pulled images.
+  # Before the pull, $2 says whether those images are already on disk.
   need=$((512 + size / 524288))
-  if [[ ${1:-} == before-pull ]]; then
+  if [[ ${1:-} == before-pull && ${2:-false} != true ]]; then
     images=$(release_image_mib) && [[ $images =~ ^[0-9]+$ ]] &&
       image_device=$(stat -Lc %d -- "$root") && volume_device=$(stat -Lc %d -- "$root/volumes") &&
       [[ $image_device =~ ^[0-9]+$ && $volume_device =~ ^[0-9]+$ ]] ||

@@ -18,12 +18,16 @@ import {
 import type { DesktopNotificationTarget } from "@opensteer/protocol/desktop";
 import { homeAsk } from "../home/home-ask.test-support.js";
 import {
+  click,
   client,
+  element,
   goTo,
   history,
   historyState,
   mount,
+  pageTab,
   settle,
+  tabSearch,
   until,
 } from "./workspace.interaction.test-support.js";
 import { askSearchParam } from "./paths.js";
@@ -38,8 +42,8 @@ vi.mock("../../desktop/notifications.js", async (original) => ({
 }));
 
 /** A task asking something, and what it asks with. */
-function firstAsk() {
-  const snapshot = client.getSnapshot();
+function firstAsk(source = client) {
+  const snapshot = source.getSnapshot();
   const asks = taskAttention(snapshot);
   const list = taskList(snapshot);
   const row = list.open.find((entry) => asks.some(({ threadId }) => threadId === entry.threadId));
@@ -122,6 +126,14 @@ async function clickNotification(target: Partial<DesktopNotificationTarget>) {
   });
 }
 
+function openTaskQuestion(ask: ReturnType<typeof firstAsk>) {
+  return clickNotification({
+    kind: "request-opened",
+    threadId: ask.threadId as DesktopNotificationTarget["threadId"],
+    requestId: ask.requestId as DesktopNotificationTarget["requestId"],
+  });
+}
+
 describe("what is waiting for an answer opens at the question", () => {
   it("from a link naming a task's question: that task, and the address is left clean", async () => {
     await mount("/");
@@ -135,16 +147,73 @@ describe("what is waiting for an answer opens at the question", () => {
     expect(historyState).toMatchObject({ focusRequest: ask.requestId });
   });
 
-  it("from a notification naming the task and its request: that request", async () => {
-    await mount("/");
+  it("focuses the task question on notification activation, never again on history replacement", async () => {
+    await mount((source) => `/${tabSearch(pageTab(source))}`);
     const ask = firstAsk();
-    await clickNotification({
-      threadId: ask.threadId as DesktopNotificationTarget["threadId"],
-      requestId: ask.requestId as DesktopNotificationTarget["requestId"],
-    });
+    await openTaskQuestion(ask);
     expect(history.at(-1)?.path).toBe(`/tasks/${ask.threadId}`);
     expect(historyState).toMatchObject({ focusRequest: ask.requestId });
+    await until("The named task question never received focus", () => {
+      expect(element(`[data-request-id="${ask.requestId}"]`).contains(document.activeElement)).toBe(
+        true,
+      );
+    });
+    const tab = element<HTMLElement>(".side-tab__main");
+    await act(async () => tab.focus());
+    const current = history.at(-1)!;
+    await act(async () =>
+      goTo!(current.path + current.search, { replace: true, state: historyState }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(tab);
   });
+
+  it("respects a focus move before the task question renders, even back to the same tab", async () => {
+    await mount((source) => `/${tabSearch(pageTab(source))}`);
+    const tab = element<HTMLElement>(".side-tab__main");
+    await act(async () => tab.focus());
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      await openTaskQuestion(firstAsk());
+      const other = element<HTMLElement>('[aria-label="Hide the conversation"]');
+      expect(document.activeElement).toBe(tab);
+      await act(async () => {
+        other.focus();
+        expect(document.activeElement).toBe(other);
+        tab.focus();
+        vi.advanceTimersToNextFrame();
+      });
+      expect(document.activeElement).toBe(tab);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["notification", "task row"])(
+    "reopens a hidden question beside the same page from its %s",
+    async (via) => {
+      await mount((source) => `/tasks/${firstAsk(source).threadId}${tabSearch(pageTab(source))}`);
+      const ask = firstAsk();
+      const page = history.at(-1)!.search;
+      const conversation = element("#workspace-conversation");
+      await click(element('[aria-label="Hide the conversation"]'));
+      expect(conversation.getAttribute("aria-hidden")).toBe("true");
+
+      if (via === "notification") {
+        await openTaskQuestion(ask);
+      } else {
+        await click(element(`.side-task[data-thread-id="${ask.threadId}"] .side-task__main`));
+      }
+
+      expect(history.at(-1)).toMatchObject({ path: `/tasks/${ask.threadId}`, search: page });
+      expect(historyState).toMatchObject({ focusRequest: ask.requestId });
+      expect(conversation.getAttribute("aria-hidden")).toBe("false");
+      await until("The question never received focus", () => {
+        const question = element(`[data-request-id="${ask.requestId}"]`, conversation);
+        expect(question.contains(document.activeElement)).toBe(true);
+      });
+    },
+  );
 
   it("from a link naming a connected agent's question: its view, at the request", async () => {
     await mount(
@@ -217,11 +286,91 @@ describe("what is waiting for an answer opens at the question", () => {
     // The view opens on that question, of the asks it has.
     await until("The question never stood open in the agent's view", () => {
       const dock = document.querySelector(".agent-view .composer-dock");
-      expect(
-        dock?.querySelector(`[data-request-id="${mockAgentQuestionRequestId}"]`),
-      ).not.toBeNull();
+      const question = dock?.querySelector(`[data-request-id="${mockAgentQuestionRequestId}"]`);
+      expect(question === document.activeElement).toBe(true);
       expect(dock?.querySelector(`[data-request-id="${mockAgentOperationRequestId}"]`)).toBeNull();
     });
+  });
+
+  it("keeps a newer keyboard choice while finding the agent named by a question", async () => {
+    let held!: ReturnType<typeof asksUnread>;
+    await mount((source) => `/${tabSearch(pageTab(source))}`, {
+      mock: mockConnectedAgents("seeded"),
+      hostClient: (source) => {
+        source.mockAgentWork({ question: true });
+        held = asksUnread(source);
+        return held.host;
+      },
+    });
+    const tab = element<HTMLElement>(".side-tab__main");
+    await act(async () => tab.focus());
+    await clickNotification({ kind: "request-opened", requestId: mockAgentQuestionRequestId });
+    expect(history.at(-1)?.path).toBe("/");
+    const other = element<HTMLElement>('[aria-label="Hide the conversation"]');
+    await act(async () => other.focus());
+    held.read();
+    await until("The delayed question never opened", () =>
+      element(`.agent-view fieldset[data-request-id="${mockAgentQuestionRequestId}"]`),
+    );
+    await settle();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it("focuses the agent's question panel once when its notification is opened", async () => {
+    const path = `/agents/${encodeURIComponent(mockAgentWorkAgents.working)}`;
+    await mount((source) => `${path}${tabSearch(pageTab(source))}`, {
+      mock: mockConnectedAgents("seeded"),
+      hostClient: (source) => {
+        source.mockAgentWork({ question: true });
+        return source;
+      },
+    });
+    const page = element(".place");
+    const tab = element<HTMLElement>(".side-tab__main");
+    const question = element(
+      `.agent-view .request-card fieldset[data-request-id="${mockAgentQuestionRequestId}"]`,
+    );
+    await click(element('[aria-label="Hide the conversation"]'));
+    await act(async () => tab.focus());
+    expect(document.activeElement).toBe(tab);
+    const openQuestion = () =>
+      clickNotification({ kind: "request-opened", requestId: mockAgentQuestionRequestId });
+    await openQuestion();
+    expect(element("#workspace-conversation").getAttribute("aria-hidden")).toBe("false");
+    await until("The agent's question did not receive focus", () =>
+      expect(document.activeElement === question).toBe(true),
+    );
+    expect(element(".place")).toBe(page);
+
+    await act(async () => tab.focus());
+    await act(async () => {
+      client.setEnvironmentConnected(client.getSnapshot().environments[0]!.id, true);
+      await goTo!(path + history.at(-1)!.search, { replace: true, state: historyState });
+    });
+    await settle();
+    expect(document.activeElement).toBe(tab);
+
+    // A second explicit choice can focus it again, unless the person has moved on.
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      const other = element<HTMLElement>('[aria-label="Hide the conversation"]');
+      await openQuestion();
+      await act(async () => {
+        other.focus();
+        vi.advanceTimersToNextFrame();
+      });
+      expect(document.activeElement).toBe(other);
+      await openQuestion();
+      await act(async () => void vi.advanceTimersToNextFrame());
+      expect(document.activeElement === question).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      client
+        .getSnapshot()
+        .waitingRequests.some(({ request }) => request.id === mockAgentQuestionRequestId),
+    ).toBe(true);
   });
 
   it("from a link to an agent's question answered since: that agent's view, never another ask", async () => {

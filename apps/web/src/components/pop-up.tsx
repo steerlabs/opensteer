@@ -37,9 +37,11 @@ interface PopUpPlacement {
   readonly element: HTMLElement;
   /**
    * The end of it away from its message box, or `toolbar`: over a page's own bar, where a native
-   * page cannot cover it, one row high.
+   * page cannot cover it, one row high. `settings`: at the foot of a wide window with Settings
+   * over it, one notice at a time, which Settings ends above.
    */
-  readonly at: "head" | "foot" | "toolbar";
+  readonly at: "head" | "foot" | "settings" | "toolbar";
+  readonly compact?: boolean;
 }
 const PopUpPlacementContext = createContext<((placement: PopUpPlacement | null) => void) | null>(
   null,
@@ -96,17 +98,54 @@ function PopUpCards({
 
   const at = placement?.at ?? "head";
   const toolbar = at === "toolbar";
+  const settings = at === "settings";
+  const compact = placement?.compact;
   const shown = useMemo(
     () =>
       popUpsInView(
         cards,
         // Beside a task, a second one would reach the notices above its message box.
-        at === "head" ? "one" : toolbar ? { staying: 1, passing: 1 } : { staying: 3, passing: 2 },
+        at === "head" || compact
+          ? "one"
+          : toolbar || settings
+            ? { staying: 1, passing: 1 }
+            : { staying: 3, passing: 2 },
       ),
-    [at, cards, toolbar],
+    [at, cards, compact, settings, toolbar],
   );
+  // Wide Settings lets clicks through the confirmation. Its text therefore receives no
+  // pointer events of its own, but a person resting the mouse over it is still reading.
+  const [reading, setReading] = useState(false);
+  const confirmation = settings && shown.find((card) => !card.stays);
+  useEffect(() => {
+    if (!confirmation || !layer) return;
+    const card = layer.querySelector(".pop-up:not([data-stays])");
+    if (!card) return;
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const rect = card.getBoundingClientRect();
+      setReading(
+        event.clientX >= rect.left &&
+          event.clientX < rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY < rect.bottom,
+      );
+    };
+    const leave = () => setReading(false);
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerleave", leave);
+    return () => {
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerleave", leave);
+      leave();
+    };
+  }, [confirmation, layer]);
   const paused =
-    focused || !looking || (toolbar && covered) || shown.some(({ key }) => key === hovered);
+    reading ||
+    focused ||
+    !looking ||
+    (toolbar && covered) ||
+    shown.some(({ key }) => key === hovered);
   const passing = shown
     .filter(({ stays }) => !stays)
     .map(({ key }) => key)
@@ -122,17 +161,20 @@ function PopUpCards({
     if (!layer?.contains(layer.ownerDocument.activeElement)) setFocused(false);
   }, [cards, layer]);
 
+  // What a standing notice takes of the window, from the end it is at, for Settings to leave.
+  const room =
+    at === "head" ? "--standing-pop-up-bottom" : settings ? "--standing-pop-up-foot" : null;
   // A passing confirmation can briefly take the standing notice’s place.
   // Keep the measured space until the last standing notice leaves.
-  const keepRoom = at === "head" && cards.some((card) => card.stays);
+  const keptRoom = cards.some((card) => card.stays) ? room : null;
   useLayoutEffect(() => {
-    if (!layer || !keepRoom) return;
+    if (!layer || !keptRoom) return;
     return () => {
-      layer.ownerDocument.documentElement.style.removeProperty("--standing-pop-up-bottom");
+      layer.ownerDocument.documentElement.style.removeProperty(keptRoom);
     };
-  }, [keepRoom, layer]);
+  }, [keptRoom, layer]);
 
-  const standing = at === "head" && shown.find((card) => card.stays);
+  const standing = room !== null && shown.find((card) => card.stays);
   useLayoutEffect(() => {
     if (!layer) return;
     const root = layer.ownerDocument.documentElement;
@@ -146,25 +188,29 @@ function PopUpCards({
       layer.style.left = `${bounds.left}px`;
       layer.style.right = `${window.innerWidth - bounds.right}px`;
       layer.style.top =
-        at === "foot"
+        at === "foot" || settings
           ? "auto"
           : toolbar
             ? `${bounds.top}px`
             : `calc(${bounds.top}px + var(--pop-ups-top))`;
       layer.style.bottom =
-        at === "foot"
+        at === "foot" || settings
           ? `calc(${window.innerHeight - bounds.bottom}px + var(--pop-ups-bottom))`
           : "auto";
       layer.style.setProperty("--pop-up-row-height", `${bounds.height}px`);
     };
-    // Narrow Settings leaves room for a standing notice. Its edge can move even when
-    // the words still fit on the same lines.
+    // Settings leaves this room. Its edge can move even when the words still fit on the same lines.
     const layout = () => {
       frame = 0;
       position();
-      if (standing) {
-        const bottom = layer.getBoundingClientRect().bottom;
-        root.style.setProperty("--standing-pop-up-bottom", `${bottom}px`);
+      if (standing && room) {
+        const { bottom } = layer.getBoundingClientRect();
+        // In Settings the standing one is last, below a confirmation, which takes no room.
+        const height = layer.querySelector<HTMLElement>("[data-stays]")?.offsetHeight ?? 0;
+        root.style.setProperty(
+          room,
+          `${settings ? window.innerHeight - bottom + height : bottom}px`,
+        );
       }
     };
     const schedule = () => {
@@ -180,7 +226,7 @@ function PopUpCards({
       stopResize();
       window.removeEventListener("resize", schedule);
     };
-  }, [at, layer, placement, standing, toolbar]);
+  }, [at, layer, placement, room, settings, standing, toolbar]);
 
   useEffect(() => {
     const address = (event: FocusEvent) =>
@@ -244,7 +290,10 @@ function PopUpCards({
     <WindowLayer>
       <section
         aria-label="Pop-ups"
-        className={toolbar ? "pop-ups pop-ups--toolbar" : "pop-ups"}
+        className={
+          toolbar ? "pop-ups pop-ups--toolbar" : settings ? "pop-ups pop-ups--settings" : "pop-ups"
+        }
+        data-compact={compact ? at : undefined}
         data-standing={standing ? "" : undefined}
         hidden={toolbar && covered}
         onBlur={(event) => {
@@ -292,6 +341,7 @@ function PopUpCard({
       aria-atomic="true"
       className={failed ? "pop-up pop-up--failed" : `pop-up pop-up--${tone}`}
       data-layout={card.layout}
+      data-stays={card.stays ? "" : undefined}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.stopPropagation();

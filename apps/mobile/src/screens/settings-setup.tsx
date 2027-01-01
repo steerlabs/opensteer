@@ -1,5 +1,9 @@
 import { computeSetupView, type SetupHomeKind, type SetupViewRow } from "@opensteer/core";
-import { hostsDeployment, isDeviceAsleep } from "@opensteer/client/computers";
+import {
+  hostsDeployment,
+  isDeviceAsleep,
+  shouldOfferDeviceApps,
+} from "@opensteer/client/computers";
 import {
   threadPlacementOptions,
   unwrapRpcResult,
@@ -49,6 +53,7 @@ function SettingsSetupPage(props: {
   const { deploymentId, host } = props;
   const navigation = useNavigation();
   const snapshot = useSettingsHost(host);
+  const offerApps = useHostValue(host, shouldOfferDeviceApps, null);
   const hostHarnesses = useHostValue(host, selectHarnesses, emptyHarnesses);
   const hostEnvironments = useHostValue(host, selectEnvironments, emptyEnvironments);
   const home = usePhoneHome({
@@ -130,6 +135,7 @@ function SettingsSetupPage(props: {
     }));
     const view = computeSetupView({
       homeKind: toSetupHomeKind(home.kind),
+      guestComputer: !offerApps,
       viewer: "phone",
       harnesses,
       machines,
@@ -211,6 +217,7 @@ function SettingsSetupPage(props: {
     hostHarnesses,
     messagingChannelCount,
     navigation,
+    offerApps,
     pluginCount,
     snapshot?.machines,
   ]);

@@ -481,6 +481,7 @@ describe("Run your agents here, on a computer's own page", () => {
     runAgentsHere(
       {
         identityConfig: { homeKind } as HostSnapshot["identityConfig"],
+        loadedResources: ["identity", "machine"],
         machines: [studio, of],
         mainComputer: scene ? status(scene) : undefined,
       },
@@ -507,6 +508,55 @@ describe("Run your agents here, on a computer's own page", () => {
       });
   });
 
+  it("only offers to leave a Cloud Computer when a Mac is registered, even offline", () => {
+    const pc = machine("dev_pc", { device: { form: "desktop", platform: "windows" } });
+    const home = {
+      identityConfig: { homeKind: "cloud-computer" } as HostSnapshot["identityConfig"],
+      loadedResources: ["identity", "machine"] as const,
+      machines: [studio, pc],
+      mainComputer: status("ok"),
+    };
+    for (const other of [
+      machine("pending", { status: "pending" }),
+      machine("service", { ownership: "deployment" }),
+      machine("server", { kind: "server" }),
+      machine("unknown", { device: null }),
+      machine("legacy", { kind: undefined }),
+      machine("linux", { device: { form: "desktop", platform: "linux" } }),
+    ]) {
+      expect(runAgentsHere({ ...home, machines: [...home.machines, other] }, pc.id)).toBeNull();
+    }
+    const guest = { kind: "main", guestComputer: true } as HostSnapshot["environments"][number];
+    const withMac = {
+      ...home,
+      environments: [guest],
+      machines: [...home.machines, { ...air, status: "offline" as const }],
+    };
+    expect(runAgentsHere(withMac, air.id)?.line).toBe("Wake it and open Opensteer to switch");
+    expect(runAgentsHere(withMac, pc.id)?.target.deviceId).toBe(pc.id);
+    const legacy = machine("old", {
+      kind: undefined,
+      device: { form: "laptop", platform: "macos", app: "opensteer" },
+    });
+    expect(runAgentsHere({ ...home, machines: [pc, legacy] }, pc.id)?.target.deviceId).toBe(pc.id);
+    expect(runAgentsHere(home, pc.id)).toBeNull();
+  });
+
+  it("keeps offers on a server and an older Home even with a guest marker", () => {
+    const pc = machine("dev_pc", { device: { form: "desktop", platform: "windows" } });
+    const guest = { kind: "main", guestComputer: true } as HostSnapshot["environments"][number];
+    for (const identityConfig of [{ homeKind: "server" }, {}]) {
+      const home = {
+        identityConfig: identityConfig as HostSnapshot["identityConfig"],
+        loadedResources: ["identity", "machine"] as const,
+        machines: [pc],
+        mainComputer: status("ok"),
+        environments: [guest],
+      };
+      expect(runAgentsHere(home, pc.id)?.target.deviceId).toBe(pc.id);
+    }
+  });
+
   it("says what to do on one that can't be switched to yet", () => {
     const line = (patch: Partial<MachineSummary>) => page({ ...air, ...patch })!.line;
     const asleepSince = "2026-12-07T10:00:00.000Z";
@@ -525,6 +575,7 @@ describe("Run your agents here, on a computer's own page", () => {
     const { detail } = runAgentsHere(
       {
         identityConfig: { homeKind: "cloud-computer" } as HostSnapshot["identityConfig"],
+        loadedResources: ["identity", "machine"],
         machines: [air],
         mainComputer: { ...status("ok"), pause: "minutes" },
       },
@@ -548,6 +599,7 @@ describe("Run your agents here, on a computer's own page", () => {
       runAgentsHere(
         {
           identityConfig: { homeKind: "cloud-computer" } as HostSnapshot["identityConfig"],
+          loadedResources: ["identity", "machine"],
           machines,
           mainComputer: status("ok"),
         },

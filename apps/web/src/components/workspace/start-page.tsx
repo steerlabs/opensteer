@@ -58,7 +58,7 @@ import {
   useStartPagePlace,
   useStartPagePlugins,
 } from "@opensteer/client/react";
-import { computerGlyph, orderDevices } from "@opensteer/client/computers";
+import { computerGlyph, shouldOfferDeviceApps, orderDevices } from "@opensteer/client/computers";
 import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
@@ -688,7 +688,11 @@ export const StartPage = memo(function StartPage({
     },
     onFailed: (words) => setRefusal({ kind: "message", text: words }),
   });
-  const noChrome = useNoChrome(hostClient, scopeKey, connected && !offer);
+  const noChrome = useNoChrome(
+    hostClient,
+    scopeKey,
+    connected && !offer && shouldOfferDeviceApps(snapshot) === true,
+  );
   const manageProfiles = () => {
     setPickerOpen(false);
     void navigate("/settings/sign-ins/browsers");

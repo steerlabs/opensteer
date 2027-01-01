@@ -72,9 +72,14 @@ export function normalizeHostError(error: unknown): NormalizedHostError {
     };
   }
   if (error instanceof OpensteerError) {
+    const trafficRestUntil =
+      error.code === "runner_offline" && error.reason === "workspace-wake-notice"
+        ? HostApiErrorSchema.shape.trafficRestUntil.safeParse(error.details?.trafficRestUntil).data
+        : undefined;
     return {
       error: {
         code: error.code,
+        ...(trafficRestUntil ? { trafficRestUntil } : {}),
         ...(error instanceof DeviceAccessRefusal
           ? { machineId: error.machineId, capability: error.capability }
           : {}),

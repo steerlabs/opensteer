@@ -26,13 +26,14 @@ export function computerOptions(choice: HomeComputerChoice): NativeMenuOption[] 
     const disabled =
       !checked &&
       (choice.disabledReason !== null ||
-        (!computer.canWakeWorkspace && !canStartTaskOnComputer(computer)));
+        ((!computer.canWakeWorkspace || computer.trafficRestUntil !== undefined) &&
+          !canStartTaskOnComputer(computer)));
     return {
       disabled,
       icon: computerSymbols[computer.glyph],
       id: computer.environmentId,
       label:
-        computer.temporary && !computer.online
+        computer.trafficRestUntil !== undefined || (computer.temporary && !computer.online)
           ? `${computer.name} · ${computer.detail}`
           : wakesForTask(computer)
             ? `${computer.name} · Asleep`

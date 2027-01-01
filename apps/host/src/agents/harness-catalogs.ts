@@ -104,7 +104,11 @@ export interface HarnessCatalogRecorder {
 }
 
 interface HarnessCatalogReader {
-  listHarnessCatalogs(environmentIds: readonly EnvironmentId[]): Promise<
+  listHarnessCatalogs(
+    environmentIds: readonly EnvironmentId[],
+    harnessInstanceIds?: readonly HarnessInstanceId[],
+    options?: { readonly recorded?: boolean },
+  ): Promise<
     readonly {
       readonly capturedAt: Date;
       readonly catalog: HarnessInstanceCatalog;
@@ -712,7 +716,9 @@ export function createStartupReadyCatalogStore<TStore extends HarnessCatalogConv
       });
     },
     listHarnessInstances: store.listHarnessInstances.bind(store),
-    listHarnessCatalogs: store.listHarnessCatalogs.bind(store),
+    // The keeper of the records: what holds now would have it inspect and drop good ones.
+    listHarnessCatalogs: (environmentIds) =>
+      store.listHarnessCatalogs(environmentIds, undefined, { recorded: true }),
   };
 }
 

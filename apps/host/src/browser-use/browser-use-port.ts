@@ -22,6 +22,8 @@ import {
   type BrowserUseTarget,
 } from "./browser-repl-service.js";
 
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+
 interface AdmittedPage {
   binding: PageAgentBinding;
   /** The work the script runs for: its task, or the connected agent working directly. */
@@ -273,7 +275,10 @@ export function createBrowserUsePort({
     async newPage(input, call) {
       call.signal.throwIfAborted();
       try {
-        return await bind(await tabs.open(input, randomUUID(), call.signal), call);
+        const page = await tabs.open(input, randomUUID(), call.signal);
+        return await bind(page, call).catch(() => {
+          throw new OperationOutcomeUnknown("The tab opened but could not be attached.");
+        });
       } catch (error) {
         translate(error);
       }

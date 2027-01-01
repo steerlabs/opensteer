@@ -499,6 +499,17 @@ export function runControl(
   return occurrence.canStop && occurrence.event.source.kind === "manual" ? "Stop" : null;
 }
 
+/** The queue time can be well before a sleeping computer starts its run. */
+export function automationRunTime(occurrence: TriggerOccurrence, now: number) {
+  const at = occurrence.startedAt ?? occurrence.createdAt;
+  const source = occurrence.event.source;
+  const due =
+    occurrence.ranLate && source.kind === "schedule"
+      ? `Due ${formatMoment(source.scheduledFor, now, true)}`
+      : null;
+  return { at, when: formatMoment(at, now), due };
+}
+
 export function runOutcome(
   occurrence: TriggerOccurrence,
   replyIn: string | null,
@@ -523,16 +534,29 @@ export function runOutcome(
     case "unknown":
       return `Outcome unknown${exit}`;
     case "succeeded":
-      if (replyIn === null) return "Finished";
-      switch (replyStatus) {
-        case "completed":
-          return `Opensteer replied in ${replyIn}`;
-        case "failed":
-        case "interrupted":
-          return `Opensteer couldn’t finish in ${replyIn}`;
-        default:
-          return `Opensteer is working in ${replyIn}`;
-      }
+      if (replyIn === null || replyStatus === null) return "Finished";
+      return automationReplyOutcome(replyIn, replyStatus);
+  }
+}
+
+export function automationReplyOutcome(
+  replyIn: string,
+  replyStatus: TriggerDetail["downstreamRuns"][number]["run"]["status"],
+): string {
+  switch (replyStatus) {
+    case "queued":
+      return `Queued in ${replyIn}`;
+    case "starting":
+      return `Starting in ${replyIn}`;
+    case "waiting":
+      return `Waiting in ${replyIn}`;
+    case "completed":
+      return `Opensteer replied in ${replyIn}`;
+    case "failed":
+    case "interrupted":
+      return `Opensteer couldn’t finish in ${replyIn}`;
+    case "running":
+      return `Opensteer is working in ${replyIn}`;
   }
 }
 

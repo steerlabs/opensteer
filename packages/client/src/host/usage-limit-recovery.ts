@@ -22,6 +22,7 @@ export const usageLimitRecoverySettingHelp =
   "Continue tasks automatically when their limit resets. You can cancel this in any task.";
 
 export const usageLimitRequestCopied = "Request copied. Send it to your workspace admin.";
+const autoResumePending = "Auto-resume pending";
 
 /** What the turn a usage limit stopped says, and what the reader can do about it. */
 export interface UsageLimitRecoveryModel {
@@ -41,10 +42,10 @@ export interface UsageLimitRecoveryModel {
   readonly resetPassed: boolean;
   readonly canSchedule: boolean;
   readonly scheduled: boolean;
-  /** Scheduled and due: the Host is about to go on by itself. */
+  /** The scheduled reset has passed. Only a new run confirms that work has started. */
   readonly resuming: boolean;
   readonly resumeActionLabel: string | null;
-  /** Held messages cannot go on yet: before the reset, Resume would only meet the limit again. */
+  /** Before the reset, manual Resume would only meet the limit again. */
   readonly holdsMessages: boolean;
 }
 
@@ -200,7 +201,7 @@ export function usageLimitRecoveryModel(input: {
       at === null
         ? null
         : resuming
-          ? "Resuming…"
+          ? autoResumePending
           : scheduled
             ? `Resumes ${at}${held}`
             : resetPassed
@@ -317,7 +318,7 @@ export interface TaskUsageLimit {
 export function taskUsageLimitLabel(limit: TaskUsageLimit, now: number): string {
   const resetMs = limit.resetAt === null ? Number.NaN : Date.parse(limit.resetAt);
   if (!Number.isFinite(resetMs)) return "Limited";
-  if (resetMs <= now) return limit.scheduled ? "Resuming…" : "Ready to resume";
+  if (resetMs <= now) return limit.scheduled ? autoResumePending : "Ready to resume";
   if (!limit.scheduled) return "Limited";
   return `Resumes ${
     sameDay(resetMs, now)

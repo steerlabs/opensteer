@@ -470,6 +470,14 @@ function entryState(state: unknown): object {
   return typeof state === "object" && state !== null ? state : {};
 }
 
+/** The question named by an entry. Its identity survives history, permission to focus does not. */
+export function focusedRequest(state: unknown): string | null {
+  const entry = entryState(state);
+  return "focusRequest" in entry && typeof entry.focusRequest === "string"
+    ? entry.focusRequest
+    : null;
+}
+
 /**
  * The choice that brought the person to Home to write, by New task or a question the Home asks,
  * rather than to look at the page beside it. Each choice is another one; what the page saves in
@@ -478,6 +486,14 @@ function entryState(state: unknown): object {
 export function homeChoice(state: unknown): number | null {
   const kept = entryState(state);
   return "homeChoice" in kept && typeof kept.homeChoice === "number" ? kept.homeChoice : null;
+}
+
+/** Each selection in Messages asks to see the words again, even at the same address. */
+export function messageChoice(state: unknown): number | null {
+  const kept = entryState(state);
+  return "messageChoice" in kept && typeof kept.messageChoice === "number"
+    ? kept.messageChoice
+    : null;
 }
 
 /** The connected agent whose view a path shows, if it shows one. */
@@ -538,7 +554,10 @@ export interface WorkspaceNavigation {
       /** Carry the keyboard from New task into the reply on this navigation only. */
       readonly focusReply?: boolean;
       readonly focusRequest?: string;
+      /** Captured at activation if finding the conversation requires a later read. */
+      readonly focusVersion?: number;
       readonly messageId?: string;
+      readonly fromSearch?: boolean;
       /** A subagent of this conversation to open in its place, read-only. */
       readonly subagent?: string;
       /** Takes the current entry's place in history: a hop between siblings. */
@@ -555,6 +574,9 @@ export interface WorkspaceNavigation {
   /** Only for the commit of a person's choice. Never replayed from history. */
   readonly wasChosen: (tabId: string) => boolean;
   readonly shouldFocusReply: (path: string) => boolean;
+  readonly focusVersion: () => number;
+  /** An explicit choice can move focus once, unless the person moved it meanwhile. */
+  readonly takeQuestionFocus: (requestId: string) => boolean;
   /** Nobody chose this tab here, until something else is chosen: it leaves the keyboard alone. */
   readonly cameUnasked: (tabId: string) => boolean;
   /** Tab row, viewfinder, chip: the place only (opens Work from Talk). */
@@ -624,7 +646,10 @@ interface Address {
   readonly state?: unknown;
 }
 
-export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNavigation {
+export function useWorkspaceNavigation(
+  scope: PlaceMemoryScope,
+  onReselectConversation?: () => void,
+): WorkspaceNavigation {
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
@@ -701,6 +726,30 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   // A child can take an unclaimed keyboard during this navigation's layout effects.
   const choice = useRef<TabId | null>(null);
   const reply = useRef<string | null>(null);
+  // A person may choose another control while the question or its owner is loading.
+  const moves = useRef(0);
+  const focusVersion = useCallback(() => moves.current, []);
+  useLayoutEffect(() => {
+    const moved = () => {
+      moves.current += 1;
+    };
+    document.addEventListener("focusin", moved, true);
+    return () => document.removeEventListener("focusin", moved, true);
+  }, []);
+  // A direct task link can already name a question on first mount. Subsequent
+  // history entries can select a panel, but only a new choice can focus it.
+  const initial = focusedRequest(location.state);
+  const question = useRef<{ path: string; id: string; version: number } | null>(
+    initial && taskAt(location.pathname)
+      ? { path: location.pathname, id: initial, version: 0 }
+      : null,
+  );
+  const takeQuestionFocus = useCallback((id: string) => {
+    const wanted = question.current;
+    if (wanted?.id !== id) return false;
+    question.current = null;
+    return wanted.version === moves.current;
+  }, []);
   const shouldFocusReply = useCallback(
     (path: string) =>
       reply.current === path &&
@@ -714,6 +763,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     // The first task's editor may mount after the route, once its data arrives.
     // Leaving the task spends the intent, including on a later trip through history.
     if (reply.current !== location.pathname) reply.current = null;
+    if (question.current?.path !== location.pathname) question.current = null;
   }, [location]);
   const unaskedTab = useRef<TabId | null>(null);
   const cameUnasked = useCallback((tabId: string) => unaskedTab.current === tabId, []);
@@ -779,11 +829,33 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     const { pathname, search: beneath, hash, state } = seen.current;
     void navigateRef.current({ pathname, search: beneath, hash }, { state });
   }, []);
+  // A changed path opens the dock after navigation. Choosing the same conversation
+  // from a notification, its row or its mark on a tab can leave the address unchanged.
+  const revealIfCurrent = useCallback(
+    (pathname: string) => {
+      if (pathname === latest.current.pathname) onReselectConversation?.();
+    },
+    [onReselectConversation],
+  );
   const openConversation = useCallback<WorkspaceNavigation["openConversation"]>(
     (path, options) => {
       reply.current = options?.focusReply ? path : null;
       // A path may carry its own query (All tasks' filter); the place shown stays beside it.
       const [pathname = path, query = ""] = path.split("?", 2);
+      const queryParams = new URLSearchParams(query);
+      // A linked request is read before the task can tell whether to open its panel or a receipt.
+      const questionId = options?.focusRequest ?? queryParams.get("requestId");
+      question.current =
+        questionId &&
+        !options?.replace &&
+        !options?.watch &&
+        (agentAt(pathname) || taskAt(pathname))
+          ? {
+              path: pathname,
+              id: questionId,
+              version: options?.focusVersion ?? moves.current,
+            }
+          : null;
       if (options?.watch) {
         // An entry of its own, even at the address already shown (a start page opened in this
         // task): the person's Watch always lands on the picture, never on that start page.
@@ -796,29 +868,40 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
         });
         return;
       }
+      if (!options?.replace) revealIfCurrent(pathname);
       const params = placeOnly(latest.current.search);
-      for (const [key, value] of new URLSearchParams(query)) params.set(key, value);
+      for (const [key, value] of queryParams) params.set(key, value);
       if (options?.messageId) params.set("messageId", options.messageId);
       if (options?.draftId) params.set("draft", options.draftId);
       if (options?.subagent) params.set("subagent", options.subagent);
-      const choice = pathname === "/" ? { homeChoice: Date.now() } : undefined;
-      // The place stays, so a replaced entry keeps what its place saved there.
-      go(
-        { pathname, search: searchString(params) },
-        options?.focusRequest
-          ? { focusRequest: options.focusRequest, ...choice }
-          : options?.replace
-            ? latest.current.state
-            : // Chosen again where it shows already, a new task still comes forward, and the page
-              // beside it keeps what it saved there.
-              choice && {
-                ...(latest.current.pathname === "/" ? entryState(latest.current.state) : {}),
-                ...choice,
-              },
-        options?.replace,
-      );
+      const target = { pathname, search: searchString(params) };
+      const choice =
+        pathname === "/"
+          ? { homeChoice: Date.now() }
+          : options?.fromSearch && options.messageId
+            ? { messageChoice: (messageChoice(latest.current.state) ?? 0) + 1 }
+            : undefined;
+      const sameConversation =
+        latest.current.pathname === pathname &&
+        (pathname === "/" || target.search === latest.current.search);
+      // Keep New tab mounted with the address being typed. A link still waiting to open
+      // belongs to its own entry. Keeping it mounted could open it here and again on Back.
+      const startId = startPageOpening(latest.current.state);
+      const opening =
+        startId &&
+        placeSelection(params).kind === "launcher" &&
+        !startPageLink(latest.current.state)?.open
+          ? { startId, startFrom: startPageOrigin(latest.current.state) }
+          : undefined;
+      let state: unknown = sameConversation ? undefined : opening;
+      if (options?.focusRequest)
+        state = { ...opening, focusRequest: options.focusRequest, ...choice };
+      else if (options?.replace) state = latest.current.state;
+      else if (choice)
+        state = { ...(sameConversation ? entryState(latest.current.state) : opening), ...choice };
+      go(target, state, options?.replace);
     },
-    [choosePlace, go],
+    [choosePlace, go, revealIfCurrent],
   );
   const placeSearch = useCallback(
     (destination: SurfaceDestination) => {
@@ -839,9 +922,11 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     [choosePlace],
   );
   const showPlaceWithConversation = useCallback(
-    (destination: SurfaceDestination, path: string) =>
-      choosePlace({ kind: "place", destination }, path, { byPerson: true }),
-    [choosePlace],
+    (destination: SurfaceDestination, path: string) => {
+      revealIfCurrent(path);
+      choosePlace({ kind: "place", destination }, path, { byPerson: true });
+    },
+    [choosePlace, revealIfCurrent],
   );
   const showLauncher = useCallback<WorkspaceNavigation["showLauncher"]>(
     (options = {}) => {
@@ -956,6 +1041,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       placeOpening: 0,
       wasChosen,
       shouldFocusReply,
+      focusVersion,
+      takeQuestionFocus,
       cameUnasked,
       pendingPlace,
       beginPlaceOperation,
@@ -978,6 +1065,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       address,
       wasChosen,
       shouldFocusReply,
+      focusVersion,
+      takeQuestionFocus,
       cameUnasked,
       pendingPlace,
       beginPlaceOperation,

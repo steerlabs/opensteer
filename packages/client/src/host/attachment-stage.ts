@@ -1,6 +1,9 @@
 import type { Attachment } from "@opensteer/core";
 import { HostClientRequestError, type HostClient } from "./client.js";
 
+/** A full Home disk can take the same attachment once the person makes room. */
+export const attachmentDiskFullMessage = "Free up space on your main computer, then try again.";
+
 /** A finished unbound upload this close to its expiry is renewed before sending. */
 export const attachmentExpiryMarginMs = 10 * 60_000;
 

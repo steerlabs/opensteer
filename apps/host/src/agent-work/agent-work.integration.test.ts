@@ -1,3 +1,6 @@
+import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
+import { createWorld } from "../devices/computer-use-journey.test-support.js";
+import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { agentWorkComputerKey, endAgentWorkComputers } from "../devices/device-service.js";
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { macAppTarget } from "../mcp/device-things.test-support.js";
@@ -27,10 +30,11 @@ import {
   OpensteerError,
   type Tab,
 } from "@opensteer/core";
-import { agentTools } from "@opensteer/agent-tools";
+import { agentTools, connectionDirectTools } from "@opensteer/agent-tools";
 import { connectedAgentsNow, operationRow } from "@opensteer/client/host";
 import {
   AgentConnectionStore,
+  admitAgentOperation,
   admitCommand,
   NotificationStore,
   TabStore,
@@ -38,6 +42,10 @@ import {
   agentStoppedMessage,
   agentWorkBinding,
   listAgentOperations,
+  openAgentWork,
+  signInChangeTool,
+  signInCopyTool,
+  signInQuestionTool,
 } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -77,15 +85,20 @@ import {
   connection,
   errorText,
   fixtureRunScope,
+  runClient,
   serveMcp,
   lastService,
 } from "../mcp/connection-caller.test-support.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import {
   AgentWorkService,
+  AgentOperationFailure,
+  type DirectOperation,
   OperationOutcomeUnknown,
   connectionCleanupEnding,
+  operationArgumentDigest,
 } from "./agent-work-service.js";
+import { directResult } from "../mcp/handlers/direct.js";
 import { createPersonalReads } from "../server/personal-reads.js";
 
 type Fixture = Awaited<ReturnType<typeof createStoreFixture>>;
@@ -101,6 +114,8 @@ const page = (profileId: BrowserProfileId) => ({
   url: "https://example.test/",
   profileId,
 });
+// Older stores and future clients can supply names outside the current tool set.
+const legacyOpen = "tab_open" as DirectOperation<unknown>["tool"];
 const script = { profileId: profile, code: 'print("done")' };
 
 function recordingExecutor() {
@@ -153,6 +168,9 @@ async function setUp(
 
     readonly profiles?: BrowserToolPorts["profiles"];
     readonly commands?: CommandTools;
+    readonly plugins?: (
+      agentWork: AgentWorkService,
+    ) => NonNullable<Parameters<typeof serveMcp>[1]>["plugins"];
     /** Whether it can ask the person. */
     readonly person?: true;
     /** Its open screens, answering as an app would. */
@@ -227,6 +245,7 @@ async function setUp(
   const url = await serveMcp(storeFixture, {
     ...(options.linkOrigin ? { linkOrigin: options.linkOrigin } : {}),
     ...(options.commands ? { commands: options.commands } : {}),
+    ...(options.plugins ? { plugins: options.plugins(agentWork) } : {}),
     ...(options.screens
       ? {
           screens: new ScreenTools({
@@ -288,7 +307,7 @@ async function setUp(
       ownerUserId: f.userId,
       agentConnectionId: agent.id,
       operationKey,
-      tool: "tab_open",
+      tool: legacyOpen,
       input: { target: page(profile) },
       target: {
         grant: { kind: "browser-profile", profileId: profile },
@@ -442,7 +461,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: owner.id,
         operationKey: `separate-${tool}`,
-        tool,
+        tool: tool as DirectOperation<unknown>["tool"],
         input: {},
         target: {
           grant: { kind: "browser-profile", profileId: own.id },
@@ -859,6 +878,656 @@ describeStore("a connected agent's direct work", (it) => {
       else expect(look.isError).toBe(true);
       expect(JSON.stringify(look)).not.toContain(view.tabId);
     }
+  });
+
+  async function lineageClient(storeFixture: Fixture, key: string) {
+    const f = await storeFixture.startRunFixture(key);
+    const { store, database } = storeFixture;
+    const url = await serveMcp(storeFixture, { runScope: fixtureRunScope(f) });
+    const agent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: agent.id })
+      .where("id", "=", f.thread.id)
+      .execute();
+    await database
+      .updateTable("runs")
+      .set({
+        connectionId: agent.id,
+        admittedGrantRevision: 1,
+        admittedAccessMode: "full-access",
+      })
+      .where("id", "=", f.run.id)
+      .execute();
+    const client = await runClient(url);
+    return { f, client, agent };
+  }
+
+  // Each handler has to choose its own effect and track its own sends.
+  const operations = {
+    browser_use: "write",
+    browser_connect: "write",
+    computer_use: "write",
+    computer_apps: "read",
+    tab_list: "read",
+    plugin_call: "write",
+    plugin_execute: "write",
+    plugin_resume: "write",
+    ask_person: "read",
+    show_to_person: "read",
+    saved_login_request: "read",
+    card_request: "read",
+    [signInQuestionTool]: "question",
+    [signInCopyTool]: "read",
+    [signInChangeTool]: "read",
+  } as const satisfies Record<DirectOperation<unknown>["tool"], "read" | "write" | "question">;
+
+  it("covers every published direct tool and each internal operation", () => {
+    expect(new Set(Object.keys(operations))).toEqual(
+      new Set([
+        ...connectionDirectTools,
+        "computer_apps",
+        "tab_list",
+        signInQuestionTool,
+        signInCopyTool,
+        signInChangeTool,
+      ]),
+    );
+  });
+
+  it.for(Object.keys(operations) as (keyof typeof operations)[])(
+    "keeps the receipt for %s through refusal, interruption and reply",
+    async (tool, { storeFixture }) => {
+      const { database } = storeFixture;
+      const effect = operations[tool];
+      const tab = visiblePage();
+      const sessionId = BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`);
+      const program = { namespace: "tools.calendar", code: "await tools.calendar.create({});" };
+      const executionId = randomUUID();
+      const complete = async () => ({ executionId, status: "completed" });
+      let origin: string | undefined;
+      const s = await setUp(storeFixture, "receipt-" + tool, {
+        grant: { scope: "everything" },
+        accessMode: tool === "plugin_resume" ? "approval-required" : "full-access",
+        holdMs: tool === "saved_login_request" || tool === "card_request" ? 3000 : 0,
+        person: true,
+        screens: { screens: () => [], askScreen: vi.fn(), tellOldApps: async () => 0 },
+        plugins: (agentWork) =>
+          new PluginToolHandlers({
+            store: storeFixture.store,
+            agentWork: () => agentWork,
+            authority: {
+              admit: vi.fn(),
+              scoped: (_caller: unknown, run: () => Promise<unknown>) => run(),
+            },
+            service: {
+              list: async () => [
+                { id: "calendar", name: "Calendar", slug: "calendar", activeVersion: "v1" },
+              ],
+              resolveTools: async () => [
+                {
+                  plugin: "calendar",
+                  name: "Calendar",
+                  tool: "create",
+                  version: "v1",
+                  readOnly: false,
+                },
+              ],
+            },
+            executions: {
+              execute: complete,
+              agentExecution: async () => ({
+                caller: origin,
+                originatingConnectionId: connectionId,
+                state: "answered",
+              }),
+              resumeAgentExecution: complete,
+            },
+          } as unknown as PluginToolHandlers["options"]),
+        browserConnect: {
+          open: async () => ({ tab }),
+          bindBrowserScript: async () => ({
+            tabId: tab.tabId,
+            sessionId,
+            backend: "cdp",
+            reloaded: false,
+          }),
+          issueTicket: async () => ({
+            ticket: "test",
+            path: "/test",
+            expiresAt: Date.now() + 60000,
+            connectionExpiresAt: Date.now() + 600000,
+            mode: "whole-context",
+          }),
+        },
+      });
+      const target = {
+        grant: { kind: "browser-profile", profileId: profile },
+        name: "Work",
+        device: null,
+      } as const;
+      const ownerUserId = s.f.userId;
+      const connectionId = s.agent.id;
+      const caller = await lastService!.options.callers.authenticate(s.agent.token);
+      const work = await openAgentWork(database, { userId: ownerUserId, connectionId });
+      const signIns = (key: string) => {
+        s.agentWork.liveWork.operationStarted(work, ownerUserId, {
+          id: createId("agentOperation"),
+          tool: "browser_connect",
+          target,
+        });
+        return s.agentWork.connectionOpened(work.bindingId, "browser-profile:" + profile, key)!
+          .signIns!;
+      };
+      const row = () =>
+        database
+          .selectFrom("agentOperations")
+          .select(["id", "state", "effect", "requestId"])
+          .where("connectionId", "=", connectionId)
+          .where("tool", "=", tool)
+          .orderBy("createdAt", "desc")
+          .executeTakeFirstOrThrow();
+      if (tool === "plugin_resume") {
+        // Approve the program once. Resuming it after input must keep both its approval and its effect.
+        const pending = await s.ok("plugin_execute", program);
+        const requestId = RequestIdSchema.parse(pending.requestId);
+        await s.agentWork.respond({
+          requestId,
+          expectedRevision: (await storeFixture.store.requests.revision(requestId))!,
+          resolvedBy: ownerUserId,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        });
+        origin = AgentOperationIdSchema.parse(pending.operationId);
+        await s.ok("plugin_execute", { ...program, operationId: origin });
+      }
+      if (tool === "ask_person") {
+        await s.ok(tool, { title: "Pick a day", questions: [{ question: "When?" }] });
+        expect(await row()).toMatchObject({ state: "pending", effect });
+        return;
+      }
+      if (tool === signInQuestionTool) {
+        // This operation asks before any cookie command can leave. It has no remote executor.
+        const session = signIns("question");
+        await expect(session.ask()).rejects.toThrow("Opensteer asked the person");
+        const question = await row();
+        expect(question.state).toBe("pending");
+        const request = await database
+          .selectFrom("requests")
+          .select("revision")
+          .where("id", "=", question.requestId!)
+          .executeTakeFirstOrThrow();
+        await s.agentWork.respond({
+          requestId: question.requestId!,
+          expectedRevision: request.revision,
+          resolvedBy: ownerUserId,
+          response: { kind: "form", answers: { decision: ["deny"] } },
+        });
+        await expect(session.ask()).rejects.toThrow("did not allow");
+        expect((await row()).state).toBe("refused");
+        return;
+      }
+      const world =
+        tool === "computer_use" || tool === "computer_apps"
+          ? await createWorld(database, { ownerUserId, phone: true, connectedWork: true })
+          : undefined;
+      const repl =
+        tool === "browser_use"
+          ? new BrowserReplService({
+              port: {
+                newPage: async () => ({ tabId: tab.tabId, targetId: "target", sessionId }),
+                listPages: async () => [],
+                openPage: async () => {
+                  throw new Error("Unexpected bind");
+                },
+                command: async () => {
+                  throw new Error("Unexpected command");
+                },
+                subscribe: () => () => {},
+              },
+            })
+          : undefined;
+      if (repl)
+        s.runBrowserScript.mockImplementation(({ code, signal, recheck }) =>
+          repl.execute(tool, code, signal, undefined, recheck),
+        );
+      const invoke = async (operationKey: string) => {
+        if (tool === "browser_use")
+          return s.call(tool, { ...script, code: 'await newPage("about:blank")', operationKey });
+        if (tool === "browser_connect") return s.call(tool, { profileId: profile, operationKey });
+        if (tool === signInCopyTool) return signIns(operationKey).copied();
+        if (tool === signInChangeTool) return signIns(operationKey).changed();
+        if (tool === "tab_list")
+          return lastService!.options.handlers.tab_list!({ caller, input: {}, operationKey });
+        if (world) {
+          const handlers = new DeviceToolHandlers({
+            devices: world.platform.devices,
+            access: world.access,
+            agentWork: s.agentWork,
+          });
+          const computerId = DeviceIdSchema.parse(world.phoneId);
+          if (tool === "computer_apps")
+            return handlers.computer_apps({ caller, operationKey, input: { computerId } });
+          return handlers.computer_use({
+            caller,
+            operationKey,
+            input: { computerId, code: "const p=await target; await p.observe(); await p.tap(1)" },
+          });
+        }
+        if (tool === "plugin_execute") return s.call(tool, { ...program, operationKey });
+        if (tool === "plugin_resume") return s.call(tool, { executionId, operationKey });
+        if (tool === "plugin_call")
+          return s.call(tool, {
+            calls: [{ path: "tools.calendar.create", input: {} }],
+            operationKey,
+          });
+        if (tool === "show_to_person")
+          return s.call(tool, { target: { taskId: s.f.threadId }, operationKey });
+        if (
+          caller.kind !== "connection" ||
+          (tool !== "saved_login_request" && tool !== "card_request")
+        )
+          throw new Error("Missing handler for " + tool);
+        const person = new AgentPersonTools({
+          agentWork: s.agentWork,
+          store: storeFixture.store,
+          tabs: {
+            connectionTab: async () => ({
+              kind: "page",
+              generation: 1,
+              profileId: profile,
+              openedBy: "person",
+            }),
+          },
+          browser: {
+            signInTarget: async () => ({
+              deploymentId: s.f.deploymentId,
+              sessionId,
+              live: true,
+              signIn: true,
+              stateImport: false,
+              computer: null,
+              profileId: profile,
+              profileName: "Work",
+              tabGeneration: 1,
+              tabUrl: "https://example.test/",
+            }),
+          },
+          logins: {
+            useAgentCredential: async ({ site }) => ({ status: "declined" as const, site }),
+            replayAgentCredential: vi.fn(),
+          },
+        });
+        return person.credentials(
+          {
+            caller,
+            input: { site: "https://example.test", tabId: tab.tabId, reason: "Use the form" },
+            operationKey,
+          },
+          tool === "card_request" ? "card" : "login",
+        );
+      };
+      const run = s.agentWork.run.bind(s.agentWork);
+      const observe = vi.spyOn(s.agentWork, "run");
+      try {
+        await world?.allowPhone("read-write");
+        for (const when of ["before", "after", "answered"] as const) {
+          const refusal = new OpensteerError({
+            code: "conflict",
+            message: "The target has changed.",
+          });
+          let answered = false;
+          observe.mockImplementationOnce((operation) =>
+            run({
+              ...operation,
+              execute: async (context) => {
+                if (when === "before") throw refusal;
+                const answer = await operation.execute(context);
+                answered = true;
+                if (when === "after") {
+                  // Only the handlers themselves can establish that a step was submitted.
+                  if (
+                    tool === "browser_use" ||
+                    tool === "browser_connect" ||
+                    tool === "computer_use"
+                  )
+                    throw refusal;
+                  throw new Error("Connection reset");
+                }
+                return answer;
+              },
+            }),
+          );
+          await invoke(when).catch((error: unknown) => {
+            if (!(error instanceof AgentOperationFailure)) throw error;
+          });
+          expect(answered, when).toBe(when !== "before");
+          const state =
+            when === "answered"
+              ? "completed"
+              : when === "after" && effect === "write"
+                ? "unknown"
+                : "failed";
+          const stored = await row();
+          expect(stored, when).toMatchObject({ effect, state });
+          const observed = observe.mock.results.at(-1)!;
+          if (observed.type !== "return") throw new Error("No operation receipt");
+          const reply = await observed.value.catch((error: unknown) => {
+            if (!(error instanceof AgentOperationFailure)) throw error;
+            if (when === "before") expect(error.cause).toBe(refusal);
+            return error.receipt;
+          });
+          expect(reply, when).toMatchObject({ operationId: stored.id, status: state });
+        }
+      } finally {
+        observe.mockRestore();
+        await repl?.close();
+        await world?.close();
+      }
+    },
+  );
+
+  function visiblePage(): Tab {
+    const now = new Date().toISOString();
+    return {
+      tabId: createId("tab"),
+      kind: "page",
+      title: "Work",
+      state: "open",
+      openedBy: "person",
+      groupId: null,
+      usedBy: [],
+      createdAt: now,
+      updatedAt: now,
+      computer: { computerId: DeviceIdSchema.parse(createId("runner")), name: "Mac" },
+      url: "about:blank",
+      profile: { profileId: profile, name: "Work" },
+    };
+  }
+
+  it("refuses a grant cut at the outer browser gate before the script starts", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "outer-browser-gate");
+    const run = s.agentWork.run.bind(s.agentWork);
+    vi.spyOn(s.agentWork, "run").mockImplementationOnce((operation) =>
+      run({
+        ...operation,
+        execute: async (context) => {
+          await save(storeFixture, s, { accessMode: "approval-required" });
+          return operation.execute(context);
+        },
+      }),
+    );
+    const reply = await s.call("browser_use", script);
+    expect(s.runBrowserScript).not.toHaveBeenCalled();
+    expect(reply.structuredContent).toMatchObject({
+      operationId: expect.any(String),
+      status: "refused",
+    });
+  });
+
+  for (const step of ["delegate", "cancel"] as const)
+    it(`review keeps the committed ${step} receipt when the session retires before the store replies`, async ({
+      storeFixture,
+    }) => {
+      const { f, client, agent } = await lineageClient(storeFixture, "retire-" + step);
+      const { store, database } = storeFixture;
+      const delegate = () =>
+        client.callTool({
+          name: "opensteer_task_delegate",
+          arguments: { message: "Read the plan" },
+        });
+      const release = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      let committed = false;
+      const retire = async () => {
+        committed = true;
+        await commands(storeFixture, f.userId).update(agent.id, {
+          grant: { scope: "selected", tasks: false, resources: [] },
+        });
+        await release.promise;
+        finished.resolve();
+      };
+      const create = store.delegateAdmittedThread.bind(store);
+      const cancel = store.cancelAssignment.bind(store);
+      const first = step === "cancel" ? await delegate() : null;
+      if (first) expect(first.isError, JSON.stringify(first.content)).not.toBe(true);
+      if (step === "delegate") {
+        vi.spyOn(store, "delegateAdmittedThread").mockImplementationOnce(async (input) => {
+          const result = await create(input);
+          await retire();
+          return result;
+        });
+      } else {
+        vi.spyOn(store, "cancelAssignment").mockImplementationOnce(async (input) => {
+          const result = await cancel(input);
+          await retire();
+          return result;
+        });
+      }
+      try {
+        const result = first
+          ? await client.callTool({
+              name: "opensteer_delegation_cancel",
+              arguments: {
+                delegationId: (first.structuredContent as { delegationId: string }).delegationId,
+              },
+            })
+          : await delegate();
+        expect(committed, JSON.stringify(result.content)).toBe(true);
+        expect(
+          await database
+            .selectFrom("delegations")
+            .select("id")
+            .where("parentThreadId", "=", f.thread.id)
+            .execute(),
+        ).toHaveLength(1);
+        if (step === "cancel")
+          expect(
+            await database
+              .selectFrom("commands")
+              .select("status")
+              .where("type", "=", "assignment.cancel")
+              .where("runId", "=", f.run.id)
+              .execute(),
+          ).toEqual([{ status: "succeeded" }]);
+        const receipt = result.structuredContent as { status?: string; error?: { code: string } };
+        expect(["done", "unknown", "outcome_unknown"], JSON.stringify(receipt)).toContain(
+          receipt.status ?? receipt.error?.code,
+        );
+      } finally {
+        release.resolve();
+        if (committed) await finished.promise;
+      }
+    });
+
+  it("review refuses both edits when the rename transaction rejected the first one", async ({
+    storeFixture,
+  }) => {
+    const { f, client, agent } = await lineageClient(storeFixture, "rename-not-started");
+    const { store } = storeFixture;
+    const service = lastService!;
+    const rename = store.renameThread.bind(store);
+    const attempted = vi.spyOn(store, "renameThread").mockImplementationOnce(async (input) => {
+      await save(
+        storeFixture,
+        { f, agent },
+        { grant: { scope: "selected", tasks: false, resources: [] } },
+      );
+      // The transaction sees the new grant. The session retires before the refusal is delivered.
+      const present = service.presentationContext.bind(service);
+      vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+        await service.closeLineage(agent.id, 2);
+        return present(...args);
+      });
+      return rename(input);
+    });
+    const done = vi.spyOn(store, "setThreadDone");
+    const result = await client.callTool({
+      name: "opensteer_task_update",
+      arguments: { title: "Unwritten", done: true },
+    });
+    expect(attempted).toHaveBeenCalledOnce();
+    expect(done).not.toHaveBeenCalled();
+    expect(await store.readTask(f.thread.id, f.userId)).toMatchObject({
+      title: f.thread.title,
+      doneAt: null,
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: { code: expect.stringMatching(/^(access_changed|not_found)$/u) },
+    });
+  });
+
+  it("review refuses a browser script stopped at its first recheck before sending", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "before-first-browser-send");
+    const unsent = vi.fn(async (): Promise<never> => {
+      throw new Error("No browser command should leave Home");
+    });
+    const repl = new BrowserReplService({
+      port: {
+        listPages: unsent,
+        openPage: unsent,
+        newPage: unsent,
+        command: unsent,
+        subscribe: () => () => {},
+      },
+    });
+    s.runBrowserScript.mockImplementationOnce(async ({ code, signal, recheck }) => {
+      await save(storeFixture, s, { accessMode: "approval-required" });
+      return repl.execute("first-recheck", code, signal, undefined, recheck);
+    });
+    try {
+      const reply = await s.call("browser_use", {
+        ...script,
+        code: 'await newPage("about:blank")',
+      });
+      expect(s.runBrowserScript).toHaveBeenCalledOnce();
+      expect(unsent).not.toHaveBeenCalled();
+      expect(reply.structuredContent).toMatchObject({ status: "refused" });
+    } finally {
+      await repl.close();
+    }
+  });
+
+  it("keeps a browser send unknown when the next recheck refuses", async ({ storeFixture }) => {
+    const s = await setUp(storeFixture, "after-first-browser-send");
+    const open = vi.fn(async () => {
+      await save(storeFixture, s, { accessMode: "approval-required" });
+      return { tabId: "tab-1", targetId: "target-1", sessionId: "cdp-1" };
+    });
+    const repl = new BrowserReplService({
+      port: {
+        listPages: async () => [],
+        newPage: open,
+        openPage: open,
+        command: async () => "{}",
+        subscribe: () => () => {},
+      },
+    });
+    s.runBrowserScript.mockImplementationOnce(({ code, signal, recheck }) =>
+      repl.execute("later-recheck", code, signal, undefined, recheck),
+    );
+    try {
+      const reply = await s.call("browser_use", {
+        ...script,
+        code: 'await newPage("about:blank"); await newPage("about:blank")',
+      });
+      expect(open).toHaveBeenCalledOnce();
+      expect(reply.structuredContent).toMatchObject({ status: "unknown" });
+    } finally {
+      await repl.close();
+    }
+  });
+
+  it("review keeps the browser receipt when access ends between opening and binding", async ({
+    storeFixture,
+  }) => {
+    const tabId = createId("tab");
+    const opened: TabId[] = [];
+    let refused = false;
+    const s = await setUp(storeFixture, "browser-bind-after-open", {
+      browserConnect: {
+        open: async () => {
+          opened.push(tabId);
+          const timestamp = new Date().toISOString();
+          return {
+            tab: {
+              tabId,
+              kind: "page",
+              title: "Work",
+              computer: { computerId: DeviceIdSchema.parse(createId("runner")), name: "Mac" },
+              groupId: null,
+              state: "open",
+              openedBy: "person",
+              usedBy: [],
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              url: "about:blank",
+              profile: { profileId: profile, name: "Work" },
+            },
+          };
+        },
+        bindBrowserScript: async (actor) => {
+          await save(storeFixture, s, {
+            grant: { scope: "selected", tasks: false, resources: [] },
+          });
+          await storeFixture.store
+            .admitExecution({
+              ownerUserId: actor.authority.ownerId,
+              subject: { kind: "binding", bindingId: actor.authority.agentBindingId },
+              grantTarget: { kind: "browser-profile", profileId: profile },
+            })
+            .catch((error: unknown) => {
+              refused = error instanceof OpensteerError;
+              throw error;
+            });
+          throw new Error("The binding should no longer be admitted");
+        },
+        issueTicket: async () => {
+          throw new Error("Unexpected ticket");
+        },
+      },
+    });
+    const reply = await s.call("browser_connect", { profileId: profile });
+    expect(opened).toEqual([tabId]);
+    expect(refused).toBe(true);
+    const row = await storeFixture.database
+      .selectFrom("agentOperations")
+      .select(["id", "state"])
+      .where("connectionId", "=", s.agent.id)
+      .executeTakeFirstOrThrow();
+    expect(reply.structuredContent).toMatchObject({ operationId: row.id, status: "unknown" });
+  });
+
+  it("review keeps the unknown receipt if the Home loses the settlement write", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "settlement-connection-lost");
+    const operationKey = "settlement-lost";
+    s.runBrowserScript.mockImplementationOnce(async () => {
+      await sql`alter table agent_operations add constraint simulate_lost_write check (state <> 'unknown') not valid`.execute(
+        storeFixture.database,
+      );
+      throw new OperationOutcomeUnknown();
+    });
+    const reply = await s.call("browser_use", { ...script, operationKey });
+    const row = await storeFixture.database
+      .selectFrom("agentOperations")
+      .select(["id", "state"])
+      .where("operationKey", "=", operationKey)
+      .executeTakeFirstOrThrow();
+    expect(row.state).toBe("handed-off");
+    expect(
+      (await s.call("browser_use", { ...script, operationKey })).structuredContent,
+    ).toMatchObject({ operationId: row.id, status: "unknown" });
+    expect(s.runBrowserScript).toHaveBeenCalledOnce();
+    expect(reply.structuredContent).toMatchObject({ operationId: row.id, status: "unknown" });
   });
 
   it("returns guidance instead of reissuing a completed browser connection", async ({
@@ -1657,7 +2326,7 @@ describeStore("a connected agent's direct work", (it) => {
       ownerUserId: s.f.userId,
       agentConnectionId: s.agent.id,
       operationKey: "unmapped-copy",
-      tool: "unmapped_internal_tool",
+      tool: "unmapped_internal_tool" as DirectOperation<unknown>["tool"],
       input: {},
       target: {
         grant: { kind: "browser-profile", profileId: profile },
@@ -1703,7 +2372,7 @@ describeStore("a connected agent's direct work", (it) => {
     const calls = 'print("unchanged")';
     const reason = "Check the current state.";
     const cases: {
-      tool: string;
+      tool: DirectOperation<unknown>["tool"];
       target: AgentOperationTarget;
       question: string;
       line: string;
@@ -1797,7 +2466,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: s.agent.id,
         operationKey: "resolved-target",
-        tool: "tab_open",
+        tool: legacyOpen,
         input: { target: page(other) },
         target: {
           grant: { kind: "browser-profile", profileId: other },
@@ -1853,7 +2522,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: s.agent.id,
         operationKey: "replaced-target",
-        tool: "tab_open",
+        tool: legacyOpen,
         input: { target: page(profile) },
         target: {
           grant: { kind: "browser-profile", profileId: profile },
@@ -2885,6 +3554,78 @@ describeStore("a connected agent's direct work", (it) => {
     });
   });
 
+  it("keeps the operation number when an unkeyed executor outlasts retirement", async ({
+    storeFixture,
+  }) => {
+    const s = await setUp(storeFixture, "retired-handoff");
+    const held = s.holdNext({ ignoreAbort: true });
+    const running = s.call("browser_use", script);
+    try {
+      await held.started;
+      const { id } = await storeFixture.database
+        .selectFrom("agentOperations")
+        .select("id")
+        .where("connectionId", "=", s.agent.id)
+        .where("state", "=", "handed-off")
+        .executeTakeFirstOrThrow();
+      await commands(storeFixture, s.f.userId).update(s.agent.id, {
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      expect((await running).structuredContent).toEqual({
+        status: "unknown",
+        operationId: id,
+        next: agentOperationEndingSentence("contact-lost"),
+      });
+    } finally {
+      held.release();
+      await running;
+    }
+  });
+
+  for (const finished of [false, true])
+    it(`keeps the operation number when another call ${finished ? "finishes" : "starts"} pending work before narrowing`, async ({
+      storeFixture,
+    }) => {
+      const s = await setUp(storeFixture, "pending-handoff", { accessMode: "approval-required" });
+      const { operationId, requestId } = z
+        .object({ operationId: AgentOperationIdSchema, requestId: RequestIdSchema })
+        .parse(await s.ok("browser_use", script));
+      const service = lastService!;
+      const present = service.presentationContext.bind(service);
+      const held = s.holdNext();
+      let running: ReturnType<typeof s.call> | undefined;
+      // The first call has read pending. Another call takes up the approval before it answers.
+      vi.spyOn(service, "presentationContext").mockImplementationOnce(async (...args) => {
+        await s.agentWork.respond({
+          requestId,
+          expectedRevision: (await storeFixture.store.requests.revision(requestId))!,
+          resolvedBy: s.f.userId,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        });
+        running = s.call("browser_use", { ...script, operationId });
+        await held.started;
+        if (finished) {
+          held.release();
+          await running;
+        }
+        await save(storeFixture, s, { grant: { scope: "selected", tasks: false, resources: [] } });
+        return present(...args);
+      });
+      try {
+        const result = await s.call("browser_use", { ...script, operationId });
+        expect(result.structuredContent).toEqual({
+          status: finished ? "completed" : "unknown",
+          operationId,
+          next: finished
+            ? "It completed. Its result was withheld because this agent's access changed. Do not repeat it."
+            : agentOperationEndingSentence("contact-lost"),
+        });
+      } finally {
+        held.release();
+        await running;
+      }
+    });
+
   it("waits for an approved handoff crossing expiry before answering the other call", async ({
     storeFixture,
   }) => {
@@ -3394,7 +4135,7 @@ describeStore("a connected agent's direct work", (it) => {
       ownerUserId: s.f.userId,
       agentConnectionId: s.agent.id,
       operationKey: "recheck-cause",
-      tool: "tab_open",
+      tool: legacyOpen,
       input: { target: page(profile) },
       target: {
         grant: { kind: "browser-profile", profileId: profile },
@@ -3445,7 +4186,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: s.agent.id,
         operationKey,
-        tool: "tab_open",
+        tool: legacyOpen,
         input: { target: page(profile), operationKey },
         target: {
           grant: { kind: "browser-profile", profileId: profile },
@@ -3469,7 +4210,12 @@ describeStore("a connected agent's direct work", (it) => {
       }
     > = {
       completed: { finish: (work) => work.end.resolve() },
-      failed: { finish: (work) => work.end.reject(new Error("The app was not there.")) },
+      failed: {
+        finish: (work) =>
+          work.end.reject(
+            new OpensteerError({ code: "conflict", message: "The app was not there." }),
+          ),
+      },
       unknown: { finish: (work) => work.end.reject(new OperationOutcomeUnknown()) },
       stopped: {
         before: async () => {
@@ -3718,7 +4464,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: s.agent.id,
         operationKey,
-        tool: "tab_open",
+        tool: legacyOpen,
         input: { target: page(profile) },
         target: {
           grant: { kind: "browser-profile", profileId: profile },
@@ -4004,7 +4750,7 @@ describeStore("a connected agent's direct work", (it) => {
         ownerUserId: s.f.userId,
         agentConnectionId: s.agent.id,
         operationKey,
-        tool: "tab_open",
+        tool: legacyOpen,
         input: { target: page(profile) },
         target: {
           grant: { kind: "browser-profile", profileId: profile },
@@ -4093,7 +4839,7 @@ describeStore("a connected agent's direct work", (it) => {
       ownerUserId: s.f.userId,
       agentConnectionId: s.agent.id,
       operationKey: "summary-error",
-      tool: "tab_open",
+      tool: legacyOpen,
       input: { target: page(profile) },
       target: {
         grant: { kind: "browser-profile", profileId: profile },
@@ -4418,7 +5164,7 @@ describeStore("a connected agent's direct work", (it) => {
           ownerUserId: s.f.userId,
           agentConnectionId: s.agent.id,
           operationKey,
-          tool: "tab_open",
+          tool: legacyOpen,
           input: { target: page(profile), operationKey },
           target: {
             grant: { kind: "browser-profile", profileId: profile },
@@ -4613,5 +5359,431 @@ describeStore("a connected agent's direct work", (it) => {
         ).map(({ generation }) => generation),
       ),
     ).toEqual(new Set([2]));
+  });
+
+  it("answers a waiting call after access narrows or stops with not_found or stopped_by_person across both race winners", async ({
+    storeFixture,
+  }) => {
+    const both: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "browser-profile", profileId: profile },
+        { kind: "browser-profile", profileId: other },
+      ],
+    };
+    const otherOnly: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "browser-profile", profileId: other }],
+    };
+    const enterWait = async (
+      s: Awaited<ReturnType<typeof setUp>>,
+      tool: string,
+      args: Record<string, unknown>,
+      operationKey: string,
+    ) => {
+      const pending = z
+        .object({
+          status: z.literal("pending"),
+          operationId: AgentOperationIdSchema,
+          requestId: RequestIdSchema,
+        })
+        .parse(await s.ok(tool, { ...args, operationKey }));
+      const entered = Promise.withResolvers<void>();
+      const getRequest = storeFixture.store.requests.get.bind(storeFixture.store.requests);
+      const spy = vi.spyOn(storeFixture.store.requests, "get").mockImplementation(async (id) => {
+        const result = await getRequest(id);
+        if (id === pending.requestId) {
+          spy.mockRestore();
+          entered.resolve();
+        }
+        return result;
+      });
+      const waiting = s.call(tool, { ...args, operationId: pending.operationId });
+      await withTimeout(entered.promise, 5_000, {
+        timeoutError: () => new Error("Resumed call did not enter agentWork.#wait"),
+      });
+      return { ...pending, waiting };
+    };
+
+    // Baseline: a target that never existed fails immediately with fixed not_found.
+    const probe = await setUp(storeFixture, "wait-race-probe", {
+      accessMode: "approval-required",
+      grant: both,
+    });
+    const neverExisted = await probe.call("browser_use", {
+      profileId: createId("browserProfile"),
+      code: script.code,
+    });
+    expect(neverExisted).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      },
+    });
+
+    // Race winner A: closeObsoleteAgentOperationRequests wakes agentWork.#wait() first (refused).
+    const raceA = await setUp(storeFixture, "wait-race-a", {
+      accessMode: "approval-required",
+      holdMs: 25_000,
+      grant: both,
+    });
+    const waitA = await enterWait(raceA, "browser_use", script, "wait-race-a");
+    await save(storeFixture, raceA, { grant: otherOnly });
+    raceA.agentWork.requestClosed(waitA.requestId);
+    const resultA = await waitA.waiting;
+    expect(resultA).toEqual(neverExisted);
+    expect(JSON.stringify(resultA)).not.toContain(waitA.operationId);
+
+    // Race winner B: session #retire aborts call.stop first while waiting in agentWork.#wait().
+    const raceB = await setUp(storeFixture, "wait-race-b", {
+      accessMode: "approval-required",
+      holdMs: 25_000,
+      grant: both,
+    });
+    const waitB = await enterWait(raceB, "browser_use", script, "wait-race-b");
+    await commands(storeFixture, raceB.f.userId).update(raceB.agent.id, { grant: otherOnly });
+    const resultB = await waitB.waiting;
+    expect(resultB).toEqual(neverExisted);
+    expect(JSON.stringify(resultB)).not.toContain(waitB.operationId);
+
+    // Control: mode lowers while the target stays in the grant -> refused with operationId.
+    const keptWait = await setUp(storeFixture, "wait-race-kept", {
+      accessMode: "auto",
+      holdMs: 25_000,
+      grant: both,
+    });
+    const waitKept = await enterWait(keptWait, "browser_use", script, "wait-race-kept");
+    await save(storeFixture, keptWait, { accessMode: "approval-required" });
+    keptWait.agentWork.requestClosed(waitKept.requestId);
+    const resultKept = await waitKept.waiting;
+    expect(resultKept).toMatchObject({
+      isError: true,
+      structuredContent: {
+        status: "refused",
+        operationId: waitKept.operationId,
+        error: { code: "access_changed" },
+      },
+    });
+
+    // Stopped while waiting after a grant change that keeps its own target: stopped, never pending
+    // or Call again, and never not_found.
+    const stoppedWait = await setUp(storeFixture, "wait-race-stopped", {
+      accessMode: "approval-required",
+      holdMs: 25_000,
+      grant: both,
+    });
+    const waitStopped = await enterWait(stoppedWait, "browser_use", script, "wait-race-stopped");
+    await save(storeFixture, stoppedWait, { grant: granted });
+    await stoppedWait.agentWork.stop({
+      ownerUserId: stoppedWait.f.userId,
+      connectionId: stoppedWait.agent.id,
+    });
+    stoppedWait.agentWork.requestClosed(waitStopped.requestId);
+    const resultStopped = await waitStopped.waiting;
+    expect(resultStopped).toMatchObject({
+      isError: true,
+      structuredContent: {
+        status: "refused",
+        operationId: waitStopped.operationId,
+        error: { code: "stopped_by_person", message: agentStoppedMessage, next: null },
+      },
+    });
+    expect(JSON.stringify(resultStopped)).not.toContain("Call again");
+
+    // Post-return pending receipt window when grant changed (target kept) + Stop: still stopped.
+    const stoppedPending = await setUp(storeFixture, "pending-window-stopped", {
+      accessMode: "approval-required",
+      grant: both,
+    });
+    const run = stoppedPending.agentWork.run.bind(stoppedPending.agentWork);
+    let stoppedPendingId = "";
+    vi.spyOn(stoppedPending.agentWork, "run").mockImplementationOnce(async (operation) => {
+      const outcome = await run(operation);
+      stoppedPendingId = outcome.operationId;
+      await save(storeFixture, stoppedPending, { grant: granted });
+      await stoppedPending.agentWork.stop({
+        ownerUserId: stoppedPending.f.userId,
+        connectionId: stoppedPending.agent.id,
+      });
+      return outcome;
+    });
+    const resultStoppedPending = await stoppedPending.call("browser_use", {
+      ...script,
+      operationKey: "pending-window-stopped",
+    });
+    expect(resultStoppedPending).toMatchObject({
+      isError: true,
+      structuredContent: {
+        status: "refused",
+        operationId: stoppedPendingId,
+        error: { code: "stopped_by_person", message: agentStoppedMessage, next: null },
+      },
+    });
+    expect(JSON.stringify(resultStoppedPending)).not.toContain("Call again");
+  });
+
+  it("treats narrowed write access, removed plugin tools, and ungranted access-ask placeholders as not_found", async ({
+    storeFixture,
+  }) => {
+    const calendarTarget = {
+      kind: "plugin" as const,
+      target: { kind: "installed" as const, pluginId: "calendar" },
+    };
+    const pluginGrant = (access: "read" | "read-write", tools?: readonly string[]): AgentGrant => ({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { ...calendarTarget, access, ...(tools ? { tools: [...tools] } : {}) },
+        { kind: "browser-profile", profileId: other },
+      ],
+    });
+    const callArgs = { calls: [{ path: "tools.calendar.create_event", input: {} }] };
+    const enterPluginWait = async (s: Awaited<ReturnType<typeof setUp>>, operationKey: string) => {
+      const pending = z
+        .object({
+          status: z.literal("pending"),
+          operationId: AgentOperationIdSchema,
+          requestId: RequestIdSchema,
+        })
+        .parse(await s.ok("plugin_call", { ...callArgs, operationKey }));
+      const entered = Promise.withResolvers<void>();
+      const getRequest = storeFixture.store.requests.get.bind(storeFixture.store.requests);
+      const spy = vi.spyOn(storeFixture.store.requests, "get").mockImplementation(async (id) => {
+        const result = await getRequest(id);
+        if (id === pending.requestId) {
+          spy.mockRestore();
+          entered.resolve();
+        }
+        return result;
+      });
+      const waiting = s.call("plugin_call", { ...callArgs, operationId: pending.operationId });
+      await withTimeout(entered.promise, 5_000, {
+        timeoutError: () => new Error("Resumed plugin_call did not enter agentWork.#wait"),
+      });
+      return { ...pending, waiting };
+    };
+    const pluginHandler = (agentWork: AgentWorkService) =>
+      ({
+        handlers: () => ({
+          plugin_call: async (call: {
+            caller: { userId: string; connectionId: string };
+            input: unknown;
+            operationKey: string;
+            hold?: false;
+          }) =>
+            directResult(
+              await agentWork.run({
+                ownerUserId: call.caller.userId as never,
+                agentConnectionId: call.caller.connectionId as never,
+                operationKey: call.operationKey,
+                tool: "plugin_call",
+                input: call.input,
+                target: { grant: calendarTarget, name: "Calendar", device: null },
+                effect: "write",
+                ...(call.hold === false ? { hold: false as const } : {}),
+                calls: JSON.stringify(callArgs),
+                execute: async () => ({ results: [] }),
+              }),
+            ),
+        }),
+      }) as never;
+
+    // 1. Plugin write operation waiting while grant narrows from read-write to read.
+    const writeNarrow = await setUp(storeFixture, "plugin-write-narrow", {
+      accessMode: "approval-required",
+      holdMs: 25_000,
+      grant: pluginGrant("read-write"),
+      plugins: pluginHandler,
+    });
+    const writeWait = await enterPluginWait(writeNarrow, "plugin-write-narrow");
+    await save(storeFixture, writeNarrow, { grant: pluginGrant("read") });
+    writeNarrow.agentWork.requestClosed(writeWait.requestId);
+    const writeResult = await writeWait.waiting;
+    expect(writeResult).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      },
+    });
+    expect(JSON.stringify(writeResult)).not.toContain(writeWait.operationId);
+
+    // 2. Plugin single-tool operation waiting while tool is removed from row.tools.
+    const toolNarrow = await setUp(storeFixture, "plugin-tool-narrow", {
+      accessMode: "approval-required",
+      holdMs: 25_000,
+      grant: pluginGrant("read-write", ["list_events", "create_event"]),
+      plugins: pluginHandler,
+    });
+    const toolWait = await enterPluginWait(toolNarrow, "plugin-tool-narrow");
+    await save(storeFixture, toolNarrow, { grant: pluginGrant("read-write", ["list_events"]) });
+    toolNarrow.agentWork.requestClosed(toolWait.requestId);
+    const toolResult = await toolWait.waiting;
+    expect(toolResult).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      },
+    });
+    expect(JSON.stringify(toolResult)).not.toContain(toolWait.operationId);
+
+    // 3. AccessAsk.direct placeholder (`target.grant.kind === "device"`) when underlying plugin
+    //    stays in the grant (control -> pending) vs leaves the grant (narrowed -> not_found).
+    let placeholderOpId = "";
+    let nextPlaceholderGrant: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [{ ...calendarTarget, access: "read-write" }],
+    };
+    const accessAskCase = await setUp(storeFixture, "access-ask-placeholder", {
+      accessMode: "approval-required",
+      grant: pluginGrant("read-write"),
+      plugins: () =>
+        ({
+          handlers: () => ({
+            plugin_call: async (call: {
+              caller: {
+                userId: string;
+                connectionId: string;
+                grantRevision: number;
+                accessMode: ThreadAccessMode;
+              };
+              input: unknown;
+              operationKey: string;
+            }) => {
+              const createdRequest = await storeFixture.store.requests.create({
+                callId: `access:${call.operationKey}`,
+                kind: "person.question",
+                mode: "durable",
+                originatingConnectionId: call.caller.connectionId as never,
+                originatingThreadId: null,
+                requestedBy: call.caller.userId as never,
+                requiredActor: "owner",
+                payload: { kind: "person.question" },
+                presentation: {
+                  kind: "choice",
+                  title: "Allow Calendar",
+                  options: [{ id: "allow", label: "Allow", hint: "allow-once" }],
+                },
+              });
+              const commandPart = {
+                type: "access.set",
+                family: "access",
+                face: "approve",
+                summary: "Allow Calendar",
+                gives: null,
+                command: {
+                  change: {
+                    kind: "plugin",
+                    pluginId: "calendar",
+                    source: { kind: "plugin" },
+                    rule: "allow",
+                  },
+                },
+                secretPaths: [],
+                governs: { kind: "plugin", id: "calendar" },
+                askKey: (call.operationKey.endsWith("kept") ? "a" : "c").repeat(64),
+                argumentsDigest: "b".repeat(64),
+                proposer: {
+                  kind: "connection",
+                  name: "Test agent",
+                  taskTitle: null,
+                  key: `connection:${call.caller.connectionId}`,
+                  connectionId: call.caller.connectionId,
+                  grantRevision: call.caller.grantRevision,
+                },
+                agentReason: null,
+                editor: null,
+              };
+              await storeFixture.database
+                .updateTable("requests")
+                .set({ command: sql`${JSON.stringify(commandPart)}::jsonb` as never })
+                .where("id", "=", createdRequest.request.id)
+                .execute();
+              const { generation } = await openAgentWork(storeFixture.database, {
+                userId: call.caller.userId as never,
+                connectionId: call.caller.connectionId as never,
+              });
+              const { operation } = await admitAgentOperation(storeFixture.database, {
+                userId: call.caller.userId as never,
+                agentConnectionId: call.caller.connectionId as never,
+                generation,
+                operationKey: call.operationKey,
+                tool: "plugin_call",
+                argumentDigest: operationArgumentDigest("plugin_call", call.input),
+                target: { grant: { kind: "device" }, name: "Access", device: null },
+                targetGeneration: null,
+                accessRequestId: createdRequest.request.id,
+                grantRevision: call.caller.grantRevision,
+                mode: call.caller.accessMode,
+                effect: "read",
+                calls: "",
+                agentReason: null,
+              });
+              placeholderOpId = operation.id;
+              await save(storeFixture, accessAskCase, { grant: nextPlaceholderGrant });
+              return {
+                operationId: operation.id,
+                requestId: createdRequest.request.id,
+                status: "pending" as const,
+                next: "Waiting for approval. Repeat this call with operationId after approval.",
+              };
+            },
+          }),
+        }) as never,
+    });
+    const now = new Date();
+    const pluginSource = JSON.stringify({ kind: "app", computerId: accessAskCase.f.runnerId });
+    await storeFixture.database
+      .insertInto("plugins")
+      .values({
+        id: "calendar",
+        ownerId: accessAskCase.f.userId,
+        source: sql`${pluginSource}::jsonb`,
+        namespace: null,
+        description: null,
+        activeVersion: null,
+        activeVersionBase: null,
+        originConnectionId: null,
+        name: "Calendar",
+        createdAt: now,
+        updatedAt: now,
+        threadId: null,
+        runId: null,
+        creationKey: null,
+        latestVersion: 1,
+      } as never)
+      .execute();
+    const placeholderKept = await accessAskCase.call("plugin_call", {
+      ...callArgs,
+      operationKey: "access-ask-placeholder-kept",
+    });
+    expect(placeholderOpId, JSON.stringify(placeholderKept)).not.toBe("");
+    expect(placeholderKept.isError).not.toBe(true);
+    expect(placeholderKept.structuredContent).toEqual({
+      status: "pending",
+      operationId: placeholderOpId,
+      next: "The person changed this agent's access. Call again with this operationId; it now answers under the changed access.",
+    });
+
+    placeholderOpId = "";
+    nextPlaceholderGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "browser-profile", profileId: other }],
+    };
+    const placeholderResult = await accessAskCase.call("plugin_call", {
+      ...callArgs,
+      operationKey: "access-ask-placeholder",
+    });
+    expect(placeholderOpId).not.toBe("");
+    expect(placeholderResult).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      },
+    });
+    expect(JSON.stringify(placeholderResult)).not.toContain(placeholderOpId);
   });
 });

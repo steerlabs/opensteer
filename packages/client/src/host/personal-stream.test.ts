@@ -162,8 +162,11 @@ function fixture(cache?: PersonalStreamCache, resources?: PersonalResourcePort) 
       nextBefore: cursor,
     },
   });
-  function syncShell() {
-    expect(stream.receive(shellSnapshot())).toBe(true);
+  function syncShell(status: "running" | "idle" = "running") {
+    const frame = shellSnapshot();
+    expect(
+      stream.receive({ ...frame, snapshot: { ...frame.snapshot, tasks: [{ ...task, status }] } }),
+    ).toBe(true);
     expect(stream.receive({ ...shell, type: "host.synchronized", throughSequence: "1" })).toBe(
       true,
     );
@@ -2462,6 +2465,68 @@ test("a catch-up left before it is synchronized is dropped: the kept rows are th
     { type: "client.subscribe" }
   >;
   expect(again.cursor?.afterSequence).toBe("1");
+});
+
+test("a long catch-up copies the transcript once and preserves every snapshot read along the way", () => {
+  const f = fixture(createPersonalStreamCache(memoryCheckpointStorage()));
+  f.syncShell();
+  f.syncDetail();
+  f.stream.select(undefined);
+  f.stream.select(threadScope);
+  const { subscriptionId, generation, scope } = f.sent.at(-1) as Subscribe;
+  const store = f.detail.transcript;
+  const shown = store.getSnapshot();
+  const replay = (index: number) => {
+    const id = `row-${index}`;
+    const revision = String(index + 1);
+    return f.stream.receive({
+      type: "host.changes",
+      subscriptionId,
+      generation,
+      scope,
+      fromSequence: String(index),
+      throughSequence: revision,
+      changes: [
+        {
+          operation: "upsert",
+          entityKind: "item",
+          entityId: id,
+          sequence: revision,
+          ordinal: 0,
+          value: { ...item, id, revision, position: revision },
+        },
+      ],
+    });
+  };
+  // Count full walks of the retained rows, independently of the speed of the test machine.
+  let walks = 0;
+  const iterate = Map.prototype[Symbol.iterator];
+  const watch = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (
+    this: Map<unknown, unknown>,
+  ) {
+    if (this.has(item.id)) walks++;
+    return iterate.call(this);
+  });
+  try {
+    for (let index = 1; index <= 100; index++) replay(index);
+  } finally {
+    watch.mockRestore();
+  }
+  const during = store.getSnapshot();
+  expect(during.items.size).toBe(101);
+  expect(walks).toBeLessThanOrEqual(1);
+  replay(101);
+  replay(102);
+  expect(store.getSnapshot().items.size).toBe(103);
+  expect(during.items.size).toBe(101);
+  expect(during.ids.at(-1)).toBe("row-100");
+  expect(during.historyIds).toEqual(during.ids);
+  f.stream.select(undefined);
+  expect(store.getSnapshot().items).toBe(shown.items);
+  expect([...shown.items.keys()]).toEqual([item.id]);
+  expect(shown.ids).toEqual([item.id]);
+  expect(shown.historyIds).toEqual([item.id]);
+  f.stream.clear(false);
 });
 
 test("publishes a resubscription's catch-up once, whole, when it is synchronized", () => {
@@ -5635,6 +5700,80 @@ test("repeated live text frames leave the projected transcript unchanged until t
     unsubscribe();
     reader.dispose();
   }
+});
+
+test.each([2, 3])(
+  "prefetch leaves the last slot free and yields immediately with %i readers",
+  (count) => {
+    const f = fixture();
+    f.stream.select(undefined);
+    f.syncShell("idle");
+    const readers = Array.from({ length: 4 }, () => ({
+      kind: "thread" as const,
+      threadId: createId("thread"),
+    }));
+    const release = readers.slice(0, count).map((scope) => f.stream.observe(scope));
+    try {
+      f.stream.prefetchThread(threadScope);
+      expect(Boolean(f.stream.peekDetail(threadScope)?.slot)).toBe(count === 2);
+      for (const scope of readers.slice(count)) {
+        release.push(f.stream.observe(scope));
+        expect(f.stream.peekDetail(threadScope)?.slot).toBeUndefined();
+      }
+      expect(readers.every((scope) => f.stream.peekDetail(scope)?.slot)).toBe(true);
+    } finally {
+      for (const stop of release) stop();
+      f.stream.clear(false);
+    }
+  },
+);
+
+test("opening a task during prefetch keeps the in-flight subscription until the reader leaves", () => {
+  const f = fixture();
+  f.stream.select(undefined);
+  f.syncShell("idle");
+  f.sent.length = 0;
+  f.stream.prefetchThread(threadScope);
+  f.stream.select(threadScope);
+  expect(f.sent.map(({ type }) => type)).toEqual(["client.subscribe"]);
+  f.stream.select(undefined);
+  expect(f.sent.map(({ type }) => type)).toEqual(["client.subscribe", "client.unsubscribe"]);
+  f.stream.clear(false);
+});
+
+test("prefetch never asks a running task's Runner for held text", () => {
+  const f = fixture();
+  f.stream.select(undefined);
+  f.syncShell();
+  f.sent.length = 0;
+  f.stream.prefetchThread(threadScope);
+  expect(f.sent).toEqual([]);
+  f.stream.clear(false);
+});
+
+test("prefetch needs a live list, holds one subscription and releases it on timeout or disconnect", () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.stream.select(undefined);
+  f.sent.length = 0;
+  f.stream.prefetchThread(threadScope);
+  expect(f.sent).toEqual([]);
+  f.syncShell("idle");
+  f.sent.length = 0;
+  f.stream.prefetchThread({ kind: "thread", threadId: createId("thread") });
+  expect(f.sent).toEqual([]);
+  f.stream.prefetchThread(threadScope);
+  f.stream.prefetchThread(threadScope);
+  expect(f.sent.map(({ type }) => type)).toEqual(["client.subscribe"]);
+  vi.advanceTimersByTime(5_000);
+  expect(f.sent.map(({ type }) => type)).toEqual(["client.subscribe", "client.unsubscribe"]);
+  f.stream.prefetchThread(threadScope);
+  const pending = f.stream.peekDetail(threadScope)!;
+  expect(pending.observers).toBe(1);
+  f.stream.disconnect();
+  expect(pending.observers).toBe(0);
+  f.stream.prefetchThread(threadScope);
+  expect(f.stream.peekDetail(threadScope)).toBeUndefined();
 });
 
 test("warms one disk checkpoint on press-in and reuses it when the task opens", async () => {

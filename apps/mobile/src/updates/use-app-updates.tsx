@@ -1,5 +1,5 @@
 import { feedbackActions } from "@opensteer/client/feedback";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 import { useAppForeground } from "../ui/foreground.js";
 
@@ -24,17 +24,33 @@ export async function updateNow() {
   return result;
 }
 
+// A gate can close and reopen while the same tap is still waiting for a check.
+let updating = false;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function setUpdating(value: boolean) {
+  updating = value;
+  for (const listener of listeners) listener();
+}
+
+function onPress() {
+  if (updating) return;
+  setUpdating(true);
+  void updateNow().finally(() => setUpdating(false));
+}
+
 export function useUpdateAction() {
-  const [busy, setBusy] = useState(false);
+  const busy = useSyncExternalStore(subscribe, () => updating);
   return useMemo(
     () => ({
       busy,
       label: busy ? "Updating…" : feedbackActions.update,
-      onPress: () => {
-        if (busy) return;
-        setBusy(true);
-        void updateNow().finally(() => setBusy(false));
-      },
+      onPress,
     }),
     [busy],
   );

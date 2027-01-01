@@ -736,8 +736,17 @@ describeStore("Deployment snapshot history", (it) => {
     const requestId = createId("request");
     await openLiveRequest(f, requestId);
     let messageQueries = 0;
+    const activeRunReads: string[] = [];
     const observed = database.withPlugin({
-      transformQuery({ node }) {
+      transformQuery({ node, queryId }) {
+        const { sql, parameters } = database.getExecutor().compileQuery(node, queryId);
+        if (
+          sql.includes(' from "runs" where "thread_id" = $1') &&
+          sql.includes('order by "run_ordinal" limit') &&
+          parameters[0] === f.thread.id &&
+          parameters.at(-1) === 2
+        )
+          activeRunReads.push(sql);
         if (JSON.stringify(node).includes('"name":"messages"')) messageQueries += 1;
         return node;
       },
@@ -750,7 +759,9 @@ describeStore("Deployment snapshot history", (it) => {
       selectedThreadId: f.thread.id,
     });
     const scope = { kind: "thread" as const, threadId: f.thread.id };
+    activeRunReads.length = 0;
     const detail = await readPersonalDetailSnapshot(observed, { viewerId: f.userId, scope });
+    expect(activeRunReads).toHaveLength(1);
     expect(shell.kind).toBe("snapshot");
     expect(detail.kind).toBe("snapshot");
     if (shell.kind !== "snapshot" || detail.kind !== "snapshot")

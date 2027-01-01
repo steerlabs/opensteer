@@ -1,4 +1,5 @@
 import type { LinuxWorkspace, LinuxWorkspaceChangeRequest } from "./cloud-computers.js";
+import { sharedFolderPowerWarning } from "./shared-folder.js";
 
 export const workersTitle = "Extra computers for heavy work";
 
@@ -107,7 +108,12 @@ export function workersView(
       : {}),
     ...(on && activeWorkers
       ? {
-          warning: "The commands running there now stop. You lose their results.",
+          warning: [
+            "The commands running there now stop. You lose their results.",
+            sharedFolderPowerWarning(workspace),
+          ]
+            .filter(Boolean)
+            .join(" "),
         }
       : {}),
   };

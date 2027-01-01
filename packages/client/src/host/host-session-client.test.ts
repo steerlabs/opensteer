@@ -20,6 +20,42 @@ import { createPersonalStreamCache } from "./personal-stream-cache.js";
 import { mainComputerNotice } from "../computers/main-computer.js";
 import { memoryCheckpointStorage } from "../test-support/memory-checkpoint-storage.js";
 
+it("recognizes an included account from an older Home without retaining its config", async () => {
+  const host = new MockPersonalHost();
+  let ended = false;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    webSocketFactory: host.connect,
+    fetch: async (input, init) => {
+      const response = await host.fetch(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!url.pathname.endsWith("/resources.detail.get")) return response;
+      const result = await response.json();
+      if (result.data?.data?.kind === "harness") {
+        const row = result.data.data.harnesses[0];
+        row.config = { includedAi: true };
+        if (ended) row.includedAi = "ended";
+      }
+      return Response.json(result);
+    },
+  });
+  const release = client.watchPersonalResource("harness", () => {});
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().harnesses.length).toBeGreaterThan(0));
+    const account = client.getSnapshot().harnesses[0];
+    expect(account).toMatchObject({ includedAi: "managed" });
+    expect(account).not.toHaveProperty("config");
+    ended = true;
+    await client.refresh({ resources: ["harness"] });
+    expect(client.getSnapshot().harnesses[0]).toMatchObject({ includedAi: "ended" });
+  } finally {
+    release();
+    client.dispose();
+    host.dispose();
+  }
+});
+
 it("times a pause from the Home's measurement even when the app opens late", async () => {
   const host = new MockPersonalHost();
   const client = new HttpHostClient({
@@ -255,6 +291,54 @@ it("re-anchors a pause after reconnect on cursor resume, snapshot, or warm cache
     );
   } finally {
     warmClient?.dispose();
+    client.dispose();
+    host.dispose();
+  }
+});
+
+it("prefetches only the transcript without visiting, waking a computer or fetching side panels", async () => {
+  const host = new MockPersonalHost();
+  const shell = host.client.scopedShell();
+  const task = shell.tasks[0]!;
+  const id = task.id;
+  // A finished row can be read without making a Runner send live text.
+  task.status = "idle";
+  delete task.work;
+  vi.spyOn(host.client, "scopedShell").mockReturnValue(shell);
+  const fetch = vi.fn(host.fetch);
+  const sent: ScopedClientMessage[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch,
+    webSocketFactory: () => {
+      const socket = host.connect();
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        sent.push(JSON.parse(String(data)) as ScopedClientMessage);
+        send(data);
+      };
+      return socket;
+    },
+  });
+  try {
+    await client.load();
+    const { threadVisits } = client.getSnapshot();
+    fetch.mockClear();
+    sent.length = 0;
+    client.prefetchThread(id);
+    await vi.waitFor(() => expect(sent.at(-1)?.type).toBe("client.unsubscribe"));
+    client.prefetchThread(id);
+    expect(sent.map(({ type }) => type)).toEqual([
+      "client.subscribe",
+      "client.ack",
+      "client.unsubscribe",
+    ]);
+    expect(sent[0]).toMatchObject({ scope: { kind: "thread", threadId: id } });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(client.getSnapshot().threadVisits).toEqual(threadVisits);
+    client.activateThread(id);
+    expect(client.getThreadTranscript(id)?.getSnapshot().entries.length).toBeGreaterThan(0);
+  } finally {
     client.dispose();
     host.dispose();
   }
@@ -546,6 +630,7 @@ describe("personal connection admission", () => {
       await vi.advanceTimersByTimeAsync(450);
       // Same unchanged attachment returning unreachable stays in cooldown across rapid retries.
       expect(diagnose).toHaveBeenCalledOnce();
+      vi.setSystemTime(Date.now() - 3_600_000);
       // After the 10s cooldown expires, call 2 gets deployment-changed, which resets cooldown so
       // the next backoff retry diagnoses without waiting another 10s.
       await vi.advanceTimersByTimeAsync(13_000);
@@ -1187,6 +1272,38 @@ describe("personal connection admission", () => {
     }
   });
 
+  it("replaces a silently dead socket on time when the clock goes back an hour", async () => {
+    vi.useFakeTimers();
+    const host = new MockPersonalHost();
+    const sockets: MockPersonalSocket[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      realtimeLiveness: { idleMs: 15_000, writingIdleMs: 4_000, deadlineMs: 10_000 },
+      webSocketFactory: () => {
+        const socket = host.connect();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    try {
+      client.connection.start();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.connection.getSnapshot().phase).toBe("ready");
+      sockets[0]!.deliver = () => {};
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sockets[0]!.sent.some((frame) => frame.includes('"client.ping"'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sockets).toHaveLength(2);
+      expect(client.connection.getSnapshot()).toMatchObject({ phase: "ready", readyRevision: 2 });
+    } finally {
+      client.dispose();
+      host.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("resets the attach deadline on valid frames before synchronization up to a 2x total cap", async () => {
     vi.useFakeTimers();
     let socket!: MockPersonalSocket;
@@ -1200,7 +1317,9 @@ describe("personal connection admission", () => {
     });
     try {
       const loaded = client.load();
-      // Attach silence deadline is 800ms; total cap is 2x (1,600ms).
+      // Attach silence deadline is 800ms; total cap is 2x (1,600ms), even across a clock change.
+      await vi.advanceTimersByTimeAsync(0);
+      vi.setSystemTime(Date.now() - 3_600_000);
       await vi.advanceTimersByTimeAsync(600);
       socket.emit("message", { data: JSON.stringify({ type: "host.pong", nonce: "progress-1" }) });
       await vi.advanceTimersByTimeAsync(600);
@@ -1210,8 +1329,8 @@ describe("personal connection admission", () => {
       await vi.advanceTimersByTimeAsync(399);
       expect(client.connection.getSnapshot().trying).toBe(true);
       await vi.advanceTimersByTimeAsync(1);
-      await loaded;
       expect(client.connection.getSnapshot().phase).toBe("recovering");
+      await loaded;
     } finally {
       client.dispose();
       vi.useRealTimers();

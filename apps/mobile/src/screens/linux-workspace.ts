@@ -11,6 +11,7 @@ import {
   workersView,
 } from "@opensteer/client/computers";
 import {
+  sharedFolderPowerWarning,
   updateRestartNotice,
   type LinuxWorkspace,
   type LinuxWorkspaceChangeRequest,
@@ -28,10 +29,11 @@ export function linuxWorkspaceSection(
   homeSilent = false,
 ): NativeSettingsSection {
   const { state, device, revision, alwaysOn, activeWorkers } = workspace;
+  const risk = sharedFolderPowerWarning(workspace);
   const power = personalLinux ? personalComputerPower(workspace, !pending && !homeSilent) : null;
   const setup = state === "available";
   const running = state === "running";
-  const failed = state === "failed";
+  const failed = state === "failed" && !power?.pending;
   const resting = workspace.trafficToday?.rest;
   const sleeping = !resting && state === "stopped" && workspace.autoWake;
   const transitioning = state === "starting" || state === "stopping";
@@ -50,7 +52,8 @@ export function linuxWorkspaceSection(
         : state === "stopped"
           ? "Start Linux to run tasks again."
           : failed
-            ? "We couldn’t confirm the state of Linux. It may still be running. You can start or stop it here."
+            ? "We couldn’t confirm the state of Linux. It may still be running." +
+              (risk ? "" : " You can start or stop it here.")
             : setup
               ? "Install Linux apps and run agents in your projects with your laptop closed."
               : "Opensteer stays online when Linux stops."));
@@ -286,7 +289,7 @@ export function linuxWorkspaceSection(
       key: "keep-stopped",
       kind: "button",
       label: "Keep Linux stopped",
-      detail: linuxKeepStoppedDetail,
+      detail: risk ?? linuxKeepStoppedDetail,
       disabled: waiting,
       onPress: () => {
         change({ kind: "stop" });
@@ -299,7 +302,7 @@ export function linuxWorkspaceSection(
       kind: "button",
       label: power?.stop ?? "Stop Linux",
       disabled: waiting,
-      ...(sleeping ? { detail: cloudWords("cloud.personal.noWake") } : {}),
+      ...(sleeping ? { detail: risk ?? cloudWords("cloud.personal.noWake") } : {}),
       onPress: () => {
         if (waiting) return;
         Alert.alert(
@@ -307,6 +310,7 @@ export function linuxWorkspaceSection(
           [
             power?.warning ??
               "Save your work first. This closes programs and SSH sessions. You can lose unsaved work. Opensteer tasks will wait for you to start Linux.",
+            ...(risk ? [risk] : []),
             ...(activeWorkers ? [cloudWords("cloud.linux.stopWorkers")] : []),
           ].join("\n\n"),
           [
@@ -321,16 +325,17 @@ export function linuxWorkspaceSection(
       },
     });
   }
-  if (!setup) {
+  if (!setup && !workspace.keepRunningOff) {
     rows.push({
       key: "always-on",
       kind: "toggle",
       label: power?.keepRunning ?? "Keep Linux running",
       value: alwaysOn,
-      disabled: waiting || failed,
+      disabled: waiting || state === "failed",
       detail: linuxAvailabilityDetail(workspace, personalLinux),
       onChange: (value) => {
-        if (!failed && value !== alwaysOn) change({ kind: "availability", alwaysOn: value });
+        if (state !== "failed" && value !== alwaysOn)
+          change({ kind: "availability", alwaysOn: value });
       },
     });
   }

@@ -1070,7 +1070,17 @@ export class PluginExecutions {
               ...(upstream?.arguments === undefined ? {} : { arguments: upstream.arguments }),
             };
       if (message.length > requestTextMaxLength || JSON.stringify(decision).length > 60_000) {
-        await this.options.service.cancel({ execution: execution.id }, this.#context(row));
+        const mayHaveWritten =
+          caller.kind === "connection" &&
+          this.options.authority.direct(row.caller)?.write !== false;
+        const cancel = this.options.service.cancel({ execution: execution.id }, this.#context(row));
+        if (mayHaveWritten) {
+          await cancel.catch(this.options.onError);
+          throw new OperationOutcomeUnknown(
+            "The plugin's follow-up question was too large to show. Earlier calls may have taken effect.",
+          );
+        }
+        await cancel;
         throw new OpensteerError({
           code: "bad_request",
           message: "Plugin interaction is too large to present exactly in the task.",

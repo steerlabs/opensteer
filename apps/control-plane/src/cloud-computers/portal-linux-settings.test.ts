@@ -97,6 +97,18 @@ describe("size and extra computers on the website", () => {
     expect(continuous).not.toContain("idle");
   });
 
+  it("offers growth only with a larger size or an existing choice to turn off", () => {
+    const limited = settings({ size: { now: small, mayGrowBig: false } }, "given");
+    expect(limited).toContain("16 GB, 4 processors");
+    expect(limited).not.toContain("May grow big");
+    expect(requests(limited)).not.toContainEqual({ kind: "growth", big: true });
+    expect(requests(settings({ size: { now: small, mayGrowBig: true } }))).toContainEqual({
+      kind: "growth",
+      big: false,
+    });
+    expect(requests(settings({}, "given"))).toContainEqual({ kind: "growth", big: true });
+  });
+
   it("says what a restart ends before its button, and offers to stay as it is", () => {
     const html = settings({
       size: { now: small, next: ordinary, big: ordinary, larger: large, mayGrowBig: true },

@@ -472,6 +472,67 @@ describe("Opensteer Cloud Computer on the phone", () => {
     });
   });
 
+  it("shows the shared folder observation separately from a running computer", async () => {
+    const since = "2026-12-29T04:30:00.000Z";
+    const { update } = await openWorkspace({ device: "online" }, true);
+    expect(section("shared-folder")).toBeUndefined();
+    await update({ sharedFolder: { state: "stopped", since } });
+    expect(row("shared-folder", "warning")).toMatchObject({
+      kind: "status",
+      tone: "attention",
+      detail: expect.stringContaining("Saving in ~/projects has stopped"),
+    });
+    const keys = state.page!.sections.map((item) => item.key);
+    expect(keys.indexOf("shared-folder")).toBeLessThan(keys.indexOf("status"));
+    expect(row("status", "status").label).toBe("Running");
+    await update({ sharedFolder: null });
+    expect(section("shared-folder")).toBeUndefined();
+    await update({ sharedFolder: { state: "down", since } });
+    expect(row("shared-folder", "warning")).toMatchObject({
+      detail: expect.stringContaining("isn’t running"),
+    });
+  });
+
+  it("does not recommend shutdown in Suspend while shared folder saving is stopped", async () => {
+    const { update } = await openWorkspace({ device: "online" }, true);
+    await update({ sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" } });
+    expect(row("shared-folder", "warning")).toMatchObject({
+      detail: expect.stringContaining("Don't shut down, restart or resize your computer."),
+    });
+    expect(row("power", "suspend")).not.toMatchObject({
+      detail: expect.stringContaining("choose Shut down instead"),
+    });
+    await update({ sharedFolder: null });
+    expect(row("power", "suspend")).toMatchObject({
+      detail: expect.stringContaining("choose Shut down instead"),
+    });
+  });
+
+  it("explains which work can be lost on power changes while folder saving is stopped", async () => {
+    const big = { memoryGiB: 32, processors: 8, usdPerHour: 0.43 };
+    const next = { memoryGiB: 16, processors: 4, usdPerHour: 0.26 };
+    const { update } = await openWorkspace(
+      {
+        sharedFolder: { state: "stopped", since: "2026-12-29T04:30:00.000Z" },
+        size: { now: big, next, big, mayGrowBig: false },
+        restartNeeded: true,
+        alwaysOn: true,
+      },
+      true,
+    );
+    expect(linux("update").label).not.toContain("shut down and start");
+    for (const action of [linux("resize"), linux("stop"), row("power", "suspend")]) {
+      await press(action);
+      expect(state.alerts.at(-1)?.body).toContain("only copy of recent work");
+    }
+    await update({ alwaysOn: false, device: "offline" });
+    expect(JSON.stringify(linux("always-on"))).not.toContain("shut it down manually");
+    await update({ state: "stopped", autoWake: true });
+    expect(JSON.stringify(linux("stop"))).not.toContain("Shut down to prevent");
+    await update({ sharedFolder: null });
+    expect(JSON.stringify(linux("stop"))).toContain("Shut down to prevent");
+  });
+
   it("follows personal Ubuntu setup and routes AI to the one ready Cloud Computer", async () => {
     const {
       update,
@@ -526,6 +587,35 @@ describe("Opensteer Cloud Computer on the phone", () => {
     await act(async () =>
       reply.resolve({ ok: false, failure: { kind: "refused", message: "Unavailable" } }),
     );
+  });
+
+  it("withdraws power actions while waiting for Google capacity", async () => {
+    const { act: change, update } = await openWorkspace({ state: "failed", workerLimit: 0 }, true);
+    await press(linux("stop"));
+    await update({ noMachine: true });
+    expect(linux("status")).toMatchObject({
+      detail: expect.stringContaining("No computer is free at Google right now."),
+    });
+    expect(linuxKeys()).not.toContain("start");
+    expect(linuxKeys()).not.toContain("stop");
+    await confirm("Shut down");
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale shutdown when a traffic pause ends while waiting for Google capacity", async () => {
+    const { act: change, update } = await openWorkspace(
+      {
+        state: "failed",
+        noMachine: true,
+        trafficToday: { gb: 30.4, limitGb: 30, until: "2027-01-08T00:00:00Z", rest: "person" },
+      },
+      true,
+    );
+    await press(linux("stop"));
+    await update({ trafficToday: undefined });
+    expect(linuxKeys()).not.toContain("stop");
+    await confirm("Shut down");
+    expect(change).not.toHaveBeenCalled();
   });
 
   it("offers help when a personal computer needs attention", async () => {
@@ -897,6 +987,14 @@ describe("Opensteer Cloud Computer on the phone", () => {
     await press(row("power", "suspend"));
     expect(state.alerts.at(-1)?.body).toContain("This stops running work and closes sessions.");
     expect(state.alerts.at(-1)?.body).not.toContain("extra computers");
+  });
+
+  it("offers to keep it running only where its owner may", async () => {
+    const { update } = await openWorkspace({}, true, true);
+    expect(linuxKeys()).toContain("always-on");
+    await update({ keepRunningOff: true });
+    expect(linuxKeys()).not.toContain("always-on");
+    expect(linuxKeys()).toContain("stop");
   });
 
   it("names extra computers on Suspend for a computer that has some", async () => {

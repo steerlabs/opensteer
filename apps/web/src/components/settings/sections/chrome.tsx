@@ -8,6 +8,7 @@ import {
   mutationIdempotencyKey,
   unwrapRpcResult,
 } from "@opensteer/client/host";
+import { shouldOfferDeviceApps } from "@opensteer/client/computers";
 import type {
   BrowserSiteGrant,
   BrowserSourcesState,
@@ -30,14 +31,16 @@ const refreshEveryMs = 10_000;
  * Opensteer, and the sites your agent may sign in to.
  */
 export function ChromeSection() {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
+  const offerConnection = shouldOfferDeviceApps(snapshot);
   const environment = useShellChromeEnvironment();
   const [state, setState] = useState<BrowserSourcesState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // The Chrome being reconnected, as it was when Reconnect opened: the tray
   // lives outside the rows, so a refresh that replaces this row never ends it.
-  const [reconnecting, setReconnecting] = useState<BrowserSourceSummary | null>(null);
+  const [selection, setReconnecting] = useState<BrowserSourceSummary | null>(null);
+  const reconnecting = offerConnection ? selection : null;
   const cardRef = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const popUps = usePopUps();
@@ -105,6 +108,7 @@ export function ChromeSection() {
                 <ChromeProfileRow
                   bundledExtensionVersion={bundledExtensionVersion}
                   key={source.id}
+                  offerConnection={offerConnection === true}
                   onChanged={load}
                   onReconnectingChange={(active) => {
                     if (active) setReconnecting(source);
@@ -148,7 +152,11 @@ export function ChromeSection() {
                   </button>
                 </div>
               ) : null}
-              {sources.length === 0 ? (
+              {offerConnection === null ? (
+                <LoadingRows label="Loading computers" rows={1} />
+              ) : !offerConnection ? (
+                <p className="card__empty">To connect Chrome, you need a Mac in Opensteer.</p>
+              ) : sources.length === 0 ? (
                 reconnecting ? null : (
                   <div className="card__form chrome-settings__connect">
                     <p className="chrome-settings__empty">
@@ -206,7 +214,9 @@ export function ChromeSection() {
         </div>
         <SettingsError message={error} />
       </section>
-      <AllowedSites onChanged={load} sites={state?.sites ?? null} />
+      {offerConnection || state?.sites.length ? (
+        <AllowedSites onChanged={load} sites={state?.sites ?? null} />
+      ) : null}
     </>
   );
 }
@@ -215,12 +225,14 @@ export function ChromeSection() {
 
 function ChromeProfileRow({
   bundledExtensionVersion,
+  offerConnection,
   onChanged,
   onReconnectingChange,
   reconnecting,
   source,
 }: {
   readonly bundledExtensionVersion: string | null;
+  readonly offerConnection: boolean;
   readonly onChanged: () => Promise<void>;
   readonly onReconnectingChange: (active: boolean) => void;
   readonly reconnecting: boolean;
@@ -378,7 +390,7 @@ function ChromeProfileRow({
               >
                 <Icon name="pencil" />
               </button>
-              {reconnectLabel ? (
+              {offerConnection && reconnectLabel ? (
                 <button
                   aria-expanded={reconnecting}
                   className="btn btn--small"
@@ -415,7 +427,7 @@ function ChromeProfileRow({
         >
           <p>
             Agents stop getting new sign-ins from {source.name}. Browsers already signed in stay
-            signed in. You can connect it again anytime.
+            signed in.{offerConnection ? " You can connect it again anytime." : ""}
           </p>
           <div className="settings-item__confirm-actions">
             <button className="btn btn--small" onClick={close} type="button">

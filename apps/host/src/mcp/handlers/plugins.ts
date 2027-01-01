@@ -73,7 +73,7 @@ import {
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
-import type { AgentWorkService } from "../../agent-work/agent-work-service.js";
+import type { AgentWorkService, DirectOperation } from "../../agent-work/agent-work-service.js";
 import { forgetLent } from "../lent-now.js";
 
 /** A device app's provider id, before the approval it is. */
@@ -735,7 +735,7 @@ export class PluginToolHandlers {
         })),
       ];
     };
-    let continuationWrites = false;
+    let continuationApproval: DirectOperation<unknown>["continuationApproval"];
     let continuationMode: ThreadAccessMode | null = null;
     let continuation: Awaited<ReturnType<PluginExecutions["agentExecution"]>> | undefined;
     if ("calls" in call.input) {
@@ -890,7 +890,7 @@ export class PluginToolHandlers {
       if (!origin) throw unavailable();
       const receipt = await o.store.database
         .selectFrom("agentOperations")
-        .select(["targetGeneration", "target", "effect"])
+        .select(["targetGeneration", "target", "effect", "decision", "generation", "grantRevision"])
         .where("id", "=", origin)
         .where("connectionId", "=", row.originatingConnectionId)
         .where("state", "=", "completed")
@@ -924,18 +924,18 @@ export class PluginToolHandlers {
       if (!provider || (!local && provider.version !== receipt.targetGeneration))
         throw unavailable();
       continuation = row;
-      continuationWrites = receipt.effect === "write";
+      continuationApproval = receipt;
       continuationMode = row.admittedAccessMode;
       target = {
         plugin: provider.id,
         name: provider.name,
         version: receipt.targetGeneration,
-        readOnly: true,
+        readOnly: receipt.effect === "read",
       };
     }
     // Another version of the plugin with the same tools is the same target.
     if (target.tools) target.version = localToolsVersion(target.tools);
-    if (!(await holds(target.plugin, !target.readOnly || continuationWrites))) throw unavailable();
+    if (!(await holds(target.plugin, !target.readOnly))) throw unavailable();
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
       : undefined;
@@ -1012,6 +1012,7 @@ export class PluginToolHandlers {
       }),
       targetGeneration: target.version,
       effect: target.readOnly ? "read" : "write",
+      ...(continuationApproval ? { continuationApproval } : {}),
       calls,
       execute: async (operation) => {
         await operation.recheck();

@@ -8,7 +8,7 @@ import {
   type ThreadAccessMode,
   ThreadAccessModeSchema,
 } from "@opensteer/core";
-import type { RunToolCapabilities } from "@opensteer/agent-tools";
+import { toolsFor, type RunToolCapabilities } from "@opensteer/agent-tools";
 import { describe, expect, it, vi } from "vitest";
 import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
 import { agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
@@ -170,6 +170,42 @@ describe("tool-exposure helpers", () => {
     expect(searchDeferredTools([], "***")).toBeNull();
   });
 
+  it("matches actions as words, ignoring the Opensteer prefix and unrelated substrings", () => {
+    const inputSchema = { type: "object" as const };
+    const tools = [
+      { name: "opensteer_plugin_remove", description: "Remove a plugin page.", inputSchema },
+      { name: "tab_open", description: "Open a page.", inputSchema },
+      { name: "tab_organize", description: "Move tabs.", inputSchema },
+      { name: "opensteer_commands", description: "List commands.", inputSchema },
+    ];
+    const commands = [{ type: "browser.history.remove", title: "Remove a page" }];
+    expect(searchDeferredTools(tools, "open page", commands)?.[0]).toEqual(tools[1]);
+    expect(searchDeferredTools(tools, "move")).toEqual([tools[2]]);
+  });
+
+  it.each(["run shell command", "move file", "copy files", "transfer files"])(
+    "finds the Run's computer access for %s ahead of partial command matches",
+    (query) => {
+      const tools = toolsFor({ kind: "run", accessMode: "full-access" }).map(
+        ({ name, description }) => ({
+          name,
+          description,
+          inputSchema: { type: "object" as const },
+        }),
+      );
+      const results = searchDeferredTools(tools, query, [
+        { type: "thread.group.set", title: "Move a task to a group" },
+      ]);
+      expect(results?.[0]).toMatchObject({
+        name: "computer_list",
+        description: expect.stringContaining("other-computers"),
+        inputSchema: expect.any(Object),
+      });
+      expect(results?.find((tool) => tool.name === "opensteer_commands")).toBeDefined();
+      expect(results?.find((tool) => tool.name === "ask_person")?.inputSchema).toBeUndefined();
+    },
+  );
+
   it("keeps matching commands under their offered tool within both limits", () => {
     const tools = Array.from({ length: 20 }, (_, i) => ({
       name: `preview_${i}`,
@@ -305,7 +341,7 @@ describe("the tools a Run's engine is told to expect", () => {
 });
 
 describe("OpensteerMcpService deferred-proxy exposure", () => {
-  it("queries the caller's command catalog again on every deferred search", async () => {
+  it("looks up exact names directly and queries the live command catalog for keywords", async () => {
     const caller = makeRunCaller({ toolExposure: "deferred-proxy" });
     const query = "apply preview";
     const commands = vi
@@ -329,8 +365,13 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
     });
     const { client, close } = await connectClient(service, caller);
     try {
-      const search = async () =>
-        (await client.callTool({ name: TOOL_SEARCH, arguments: { query } })).structuredContent;
+      const search = async (text = query) =>
+        (await client.callTool({ name: TOOL_SEARCH, arguments: { query: text } }))
+          .structuredContent;
+      expect(await search("opensteer_task_create")).toMatchObject({
+        tools: [{ name: "opensteer_task_create", inputSchema: { required: ["message"] } }],
+      });
+      expect(commands).not.toHaveBeenCalled();
       expect(await search()).toMatchObject({
         tools: expect.arrayContaining([
           expect.objectContaining({

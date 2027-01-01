@@ -3,7 +3,9 @@ import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import {
   cloudComputerDeleteInput,
   cloudComputerWebsite,
+  cloudComputerSuspendDetail,
   cloudWords,
+  sharedFolderWarning,
   type CloudComputerDetail,
   type CloudComputerScreen as CloudScreen,
 } from "@opensteer/client/computers";
@@ -172,6 +174,9 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
       !linux ||
       linux.revision !== input.request.revision ||
       linux.state !== workspace.state ||
+      ((kind === "start" || kind === "stop") &&
+        (linux.noMachine !== workspace.noMachine ||
+          linux.trafficToday?.rest !== workspace.trafficToday?.rest)) ||
       (kind === "allow-workers" && AppState.currentState !== "active") ||
       (kind === "ssh-wake" &&
         (AppState.currentState !== "active" ||
@@ -590,6 +595,22 @@ export function cloudComputerSections(props: {
   const said = statusWords(computer);
   const trafficNotice = personalLinux ? computer.workspace?.trafficNotice : undefined;
   const sections: NativeSettingsSection[] = [lead];
+  const folderWarning = sharedFolderWarning(computer.workspace?.sharedFolder);
+  if (folderWarning) {
+    sections.push({
+      key: "shared-folder",
+      title: "",
+      rows: [
+        {
+          key: "warning",
+          kind: "status",
+          tone: "attention",
+          label: "Shared folder",
+          detail: folderWarning,
+        },
+      ],
+    });
+  }
   if (address !== null) {
     const { deploymentId } = computer;
     const listed = props.listed(deploymentId);
@@ -759,7 +780,7 @@ export function cloudComputerSections(props: {
       kind: "button",
       label:
         props.pending === "suspend" ? cloudWords("cloud.suspending") : cloudWords("cloud.suspend"),
-      detail: cloudWords(personalLinux ? "cloud.personal.suspend" : "cloud.suspend.detail"),
+      detail: cloudComputerSuspendDetail(computer.workspace, personalLinux),
       disabled: busy,
       onPress: () => props.onSuspend(computer),
     });

@@ -14,6 +14,7 @@ import type { NotificationView } from "@opensteer/core";
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { enterSide, navigationRef } from "../navigation-ref.js";
 import { targetRoute } from "../screens/open-ask.js";
+import { sidebarRef } from "../sidebar/sidebar-context.js";
 import { usePopUps } from "../ui/pop-up.js";
 import type { MobileNotifications } from "./mobile-notifications.js";
 import type { VisibleView } from "./notification-routing.js";
@@ -38,6 +39,8 @@ export function TaskNews(props: {
   const open = useCallback(
     ({ messageId, requestId, threadId }: NotificationView) => {
       if (threadId === null) return;
+      // A failure can name the task already beneath the drawer, with no route change to close it.
+      sidebarRef.current?.close();
       enterSide({
         name: "Thread",
         params: {

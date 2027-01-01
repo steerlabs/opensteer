@@ -100,7 +100,7 @@ export const opensteer_task_read = defineAgentTool({
   targetFields: ["taskId"],
   title: "Read a task",
   description:
-    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns (a failed one with its failure) and recentPlaces, which may be closed by now. messages returns messages and settled questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "Read task details, work, recentRuns with failures and recentPlaces. Messages and settled questions are newest first. Activity adds places, apps, settled Requests and tool previews. Read more with itemId and nextTextOffset as textOffset. Sign-in, card and computer_use calls show status only.",
   input: readInput,
   output: ThreadReadOutputSchema,
   access: "read",
@@ -297,7 +297,7 @@ export const opensteer_task_wait = defineAgentTool({
   targetFields: ["taskId"],
   title: "Wait for a task",
   description:
-    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. When hasMore is true, wait again after the last message.",
+    "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves work running. Never wait on yourself. For a parent use afterMessageId. If hasMore, repeat with afterMessageId.",
   input: z.strictObject({
     taskId: ThreadIdSchema,
     afterMessageId: MessageIdSchema.optional().describe(
@@ -380,7 +380,7 @@ export const opensteer_task_create = defineAgentTool({
   name: "opensteer_task_create",
   title: "Create a task",
   description:
-    "Start a standalone top-level task of its own, such as one per scheduled run, independent of the caller, unlike opensteer_task_delegate. Its starting context is only message, so never include secrets. Nothing returns automatically; opensteer_task_wait waits on its taskId.",
+    "Start an independent top-level task with only message as context. Never include secrets. Set mode to wait for up to timeoutMs, or use opensteer_task_wait with taskId. No automatic return.",
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
     .omit({ taskId: true, places: true, topLevel: true })

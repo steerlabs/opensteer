@@ -1,5 +1,10 @@
 import { backgroundWakeId, toolOutputWithImages } from "@opensteer/harness";
-import { type ModelSelection, backgroundLightModels } from "@opensteer/core";
+import {
+  type ModelSelection,
+  accountAccessRefusal,
+  backgroundLightModels,
+  providerErrorType,
+} from "@opensteer/core";
 import {
   type HarnessLog,
   type HarnessModelDescriptor,
@@ -107,6 +112,7 @@ import {
   heldToolCallTimeoutMs,
   normalizeToolOutput,
   recoveryNoteCauses,
+  requestTextMaxLength,
   opensteerToolNamespace,
   type HarnessInstanceId,
   type PendingRequest,
@@ -151,7 +157,6 @@ import {
   resolvedInputSequence,
   opensteerToolIdentity,
   ProviderRetryTracker,
-  formatRetryBudgetMessage,
   providerSecretFile,
   reasoningEffortLabel,
   runHarnessCliLogout,
@@ -514,6 +519,7 @@ interface ParsedQuestion {
 }
 
 interface LiveQuery {
+  credential: "api-key" | "sign-in" | "cloud-identity";
   query: ClaudeQueryHandle;
   input: ClaudeTurnInput;
   abort: AbortController;
@@ -967,6 +973,8 @@ const claudeAuthenticationOutputLimit = 256 * 1_024;
 const claudeAuthenticationTailChars = 4 * 1_024;
 const claudeAuthenticationDetailChars = 400;
 const claudeAuthenticationDetailBytes = 500;
+const claudeOrganizationRefusal =
+  "Your organization doesn’t allow this Claude sign-in. Use another account or ask your administrator for access.";
 
 async function authenticateClaudeHarness(
   config: ClaudeHarnessConfig,
@@ -1286,6 +1294,17 @@ function claudeSignInFailureDetail(
     environment,
     claudeAuthenticationTailChars,
   ).trim();
+  if (/\boauth_org_not_allowed\b/iu.test(output)) return claudeOrganizationRefusal;
+  if (/\b(?:authorization |sign-in )?code (?:has )?expired\b/iu.test(output)) {
+    return "The Claude sign-in code expired. Try again to get a new code.";
+  }
+  if (
+    /\b(?:plan|subscription) (?:does not|doesn['’]t) (?:include|support) Claude Code\b/iu.test(
+      output,
+    )
+  ) {
+    return "This plan doesn’t include Claude Code. Use another account with Claude Code access.";
+  }
   if (output.length === 0) return base;
   return clipUtf8(
     `${base}: ${output.slice(-claudeAuthenticationDetailChars)}`,
@@ -1449,33 +1468,108 @@ function claudeConfigForSource(config: unknown, sourceId: string): ClaudeHarness
   };
 }
 
-/** What a cloud route needs from the computer when it reports no models. */
 const cloudIdentityDetails: Readonly<Record<string, string>> = {
-  bedrock: "No AWS credentials for Amazon Bedrock are available on this computer",
-  foundry: "No Azure credentials for Azure AI Foundry are available on this computer",
-  vertex: "No Google Cloud credentials for Vertex AI are available on this computer",
+  bedrock: "AWS credentials for Amazon Bedrock",
+  foundry: "Azure credentials for Azure AI Foundry",
+  vertex: "Google Cloud credentials for Vertex AI",
 };
 
-/**
- * A cloud route's sign-in is the computer's own credential chain, and a
- * missing one surfaces as a failed startup rather than as a signed-out
- * account. Reporting that as an inspection error would put a stack trace where
- * "sign in to AWS" belongs, so the failure becomes a missing cloud identity —
- * for Anthropic, where a real sign-in exists, the error still stands.
- */
+// Both a model inspection and a turn can carry a provider refusal. Prefer
+// the actual response over the SDK's category for the operation that failed.
+const claudeReplies = {
+  401: "unauthorized",
+  402: "billing",
+  408: "temporary",
+  429: "rate",
+  authentication_failed: "unauthorized",
+  cloud_credential_error: "unauthorized",
+  ExpiredTokenException: "unauthorized",
+  UnrecognizedClientException: "unauthorized",
+  oauth_org_not_allowed: "account",
+  billing_error: "billing",
+  model_not_found: "model",
+  rate_limit: "rate",
+  overloaded: "temporary",
+  server_error: "temporary",
+} as const;
+
+function claudeReply(status: number | null | undefined, type: string | undefined, detail: string) {
+  if (status == null) {
+    const reported = /^API Error: ([45]\d\d)\b/u.exec(detail)?.[1];
+    if (reported) status = Number(reported);
+  }
+  if (status != null) {
+    if (status >= 500 && status < 600) return "temporary";
+    if (status === 403) {
+      if (type === "oauth_org_not_allowed") return "account";
+      if (
+        type === "cloud_credential_error" ||
+        type === "ExpiredTokenException" ||
+        type === "UnrecognizedClientException"
+      )
+        return "unauthorized";
+      if (type === "account_on_hold" || type === "verification_required") return "unauthorized";
+      return accountAccessRefusal(detail, providerErrorType(detail)) ?? "forbidden";
+    }
+    // A typed refusal of payment is final even when delivered as 429.
+    if (status === 429 && type === "billing_error") return "billing";
+    if (Object.hasOwn(claudeReplies, status))
+      return claudeReplies[status as keyof typeof claudeReplies];
+  } else {
+    // Some SDK versions flatten a failed refresh into authentication_failed.
+    // Only a transport diagnostic overrides that type. Idle session expiry is a refusal.
+    if (
+      /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN)\b/u.test(
+        detail,
+      ) ||
+      /(?:^|: )(?:request timed out|fetch failed|network error)\.?$/iu.test(detail) ||
+      /(?:^|: )5\d\d\b/u.test(detail)
+    )
+      return "temporary";
+  }
+  if (type && Object.hasOwn(claudeReplies, type))
+    return claudeReplies[type as keyof typeof claudeReplies];
+  return undefined;
+}
+
 async function inspectCloudTolerantly(
   provider: ClaudeHarnessConfig["provider"],
   signal: AbortSignal,
   inspect: () => Promise<ClaudeInspection>,
-): Promise<ClaudeInspection | undefined> {
+): Promise<ClaudeInspection | "refused" | undefined> {
   if (provider === "anthropic" || provider === "anthropic-compatible") return inspect();
   try {
     return await inspect();
   } catch (error) {
-    // A cancelled inspection observed nothing about the computer's credential
-    // chain, so it must not answer as a missing cloud identity: that would ask
-    // a person to sign in to a cloud they may well be signed in to already.
     if (signal.aborted) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    const metadata = isRecord(error) && isRecord(error.$metadata) ? error.$metadata : undefined;
+    const status =
+      typeof metadata?.httpStatusCode === "number"
+        ? metadata.httpStatusCode
+        : isRecord(error) && typeof error.status === "number"
+          ? error.status
+          : undefined;
+    const type =
+      isRecord(error) && typeof error.code === "string"
+        ? error.code
+        : error instanceof Error && error.name !== "Error"
+          ? error.name
+          : status === undefined
+            ? detail.split(":", 1)[0]
+            : undefined;
+    const reply = claudeReply(status, type, detail);
+    if (reply === "unauthorized" || reply === "plan" || reply === "account") return "refused";
+    // The Runner retries inspection errors. Only a missing local credential
+    // chain should prompt in the absence of a provider response.
+    if (
+      reply ||
+      status !== undefined ||
+      !/\b(?:no|missing|(?:could not|unable to) (?:find|load|locate|resolve)) (?:[\w-]+ ){0,3}credentials?\b/iu.test(
+        detail,
+      )
+    )
+      throw error;
     return undefined;
   }
 }
@@ -1483,7 +1577,9 @@ async function inspectCloudTolerantly(
 function claudeCloudIdentityRequired(
   provider: ClaudeHarnessConfig["provider"],
   setupMethods: readonly HarnessSetupMethod[] = [],
+  refused = false,
 ): HarnessInspectionResult {
+  const identity = cloudIdentityDetails[provider] ?? "cloud credentials for this Claude account";
   return {
     connections: [
       {
@@ -1493,9 +1589,9 @@ function claudeCloudIdentityRequired(
         status: "authentication-required",
       },
     ],
-    detail:
-      cloudIdentityDetails[provider] ??
-      "This computer has no cloud credentials for the configured Claude route",
+    detail: refused
+      ? `Your ${identity} were rejected. Renew them on this computer and try again.`
+      : `No ${identity} are available on this computer`,
     // The machine's own credentials are the sign-in unless an isolated Foundry
     // profile offers an API key setup method.
     setupMethods,
@@ -1761,12 +1857,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       );
       if (held) void inspecting.then(held.initialized, held.failed);
       const inspection = await (held ? Promise.race([inspecting, canceled.promise]) : inspecting);
-      if (!inspection) {
+      if (!inspection || inspection === "refused") {
         return claudeCloudIdentityRequired(
           config.provider,
           config.provider === "foundry" && context.providerState.kind === "isolated"
             ? claudeSetupMethods(config, context.providerState)
             : [],
+          inspection === "refused",
         );
       }
       const { account, commands, models, planUsage } = inspection;
@@ -1962,7 +2059,7 @@ function claudeAuthenticationRequired(
     detail:
       config.provider === "anthropic-compatible"
         ? "Enter your gateway API key to connect this Claude account."
-        : "Sign in to Claude Code on this Runner before using the Claude engine",
+        : "Sign in with an account that includes Claude Code.",
     setupMethods,
     status: "authentication-required",
   };
@@ -2461,11 +2558,20 @@ class ClaudeHarnessSession implements HarnessSession {
         onBudgetExceeded: (record) => {
           if (active.terminal || active.interrupted) return;
           active.interrupted = true;
-          const failure = new OpensteerError({
-            code: "harness_error",
-            message: formatRetryBudgetMessage(record, active.retry.budgetMs),
-            retryable: true,
-          });
+          const status = typeof record.meta?.status === "number" ? record.meta.status : undefined;
+          const reply = claudeReply(status, undefined, record.message);
+          const failure =
+            claudeRefusal(reply, this.#live?.credential, record.message) ??
+            ({
+              category: "provider_error",
+              code: status === undefined ? "claude_harness_error" : `api_error_${status}`,
+              message:
+                reply === "rate"
+                  ? "Claude API rate limit reached. Try again later."
+                  : "Claude stopped retrying because the provider didn’t respond successfully. Try again in a moment.",
+              preserveSession: false,
+              retryable: true,
+            } satisfies ClaudeProviderFailure);
           this.#abortActive(active, failure);
           this.#publishFailure(active, failure);
         },
@@ -3347,6 +3453,14 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#dependencies.sdk.query({ options, prompt: liveInput }),
       );
       const live: LiveQuery = {
+        credential:
+          environment.ANTHROPIC_API_KEY ||
+          (this.#config.provider === "foundry" && environment.ANTHROPIC_FOUNDRY_API_KEY) ||
+          this.#config.provider === "anthropic-compatible"
+            ? "api-key"
+            : this.#config.provider === "anthropic"
+              ? "sign-in"
+              : "cloud-identity",
         query,
         input: liveInput,
         abort,
@@ -4760,7 +4874,14 @@ class ClaudeHarnessSession implements HarnessSession {
     options: Parameters<CanUseTool>[2],
     nodeId: ExecutionNodeId | undefined,
   ): Promise<PermissionResult> {
-    const questions = parseQuestions(input);
+    const prompts = distinctQuestions(input);
+    if (prompts.some(({ question }) => question.length > requestTextMaxLength)) {
+      return Promise.resolve({
+        behavior: "deny",
+        message: "Please ask again with shorter, distinct questions.",
+      });
+    }
+    const questions = prompts.map(parseQuestion);
     const requestId = createId("request");
     const callId = requireNonEmptyString(options.toolUseID, "Claude tool call id");
     const { signal } = options;
@@ -4782,7 +4903,7 @@ class ClaudeHarnessSession implements HarnessSession {
       };
       this.#pendingRequests.set(requestId, {
         abort: () => signal.removeEventListener("abort", abort),
-        input,
+        input: { ...input, questions: prompts },
         questions,
         resolve: resolvePermission,
         type: "input",
@@ -4922,6 +5043,12 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       }
       this.#validateInit(message);
+      if (this.#live && this.#config.provider === "anthropic") {
+        if (message.apiKeySource === "ANTHROPIC_API_KEY" || message.apiKeySource === "apiKeyHelper")
+          this.#live.credential = "api-key";
+        else if (message.apiKeySource === "oauth" || message.apiKeySource === "/login managed key")
+          this.#live.credential = "sign-in";
+      }
       if (this.#live && message.permissionMode) {
         if (this.#live.permissionMode !== message.permissionMode) {
           this.#protocolLogger.logMeta("init_permission_mode_diff", {
@@ -5154,6 +5281,7 @@ class ClaudeHarnessSession implements HarnessSession {
           maxAttempts: typeof maxRetries === "number" ? maxRetries : null,
           retryDelayMs: typeof retryDelayMs === "number" ? retryDelayMs : null,
           code: typeof errorStatus === "number" ? `http_${errorStatus}` : null,
+          meta: { status: errorStatus },
           message: errorMessage,
         });
       }
@@ -5312,6 +5440,7 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#lastAssistantError,
         this.#latestAssistantText,
         this.#planRejection,
+        this.#live?.credential,
       );
       // Claude goes on to the next turn after a failed one, so a message it has yet to read
       // still gets its answer.
@@ -6975,37 +7104,61 @@ function claudeMessageOrigin(input: HarnessInput, body: string): SDKMessageOrigi
   }
 }
 
-function parseQuestions(input: Readonly<Record<string, unknown>>): readonly ParsedQuestion[] {
+type ClaudeQuestion = Readonly<Record<string, unknown>> & { readonly question: string };
+
+/** Claude keys answers by the question text. Use the same distinct words on the card and in
+ * updatedInput, reserving even later questions so a generated label never changes a unique one. */
+function distinctQuestions(input: Readonly<Record<string, unknown>>): ClaudeQuestion[] {
   if (!Array.isArray(input.questions) || input.questions.length < 1 || input.questions.length > 4) {
     throw new OpensteerError({
       code: "harness_error",
       message: "Claude AskUserQuestion must contain between one and four questions",
     });
   }
-  return input.questions.map((candidate, index) => {
+  const questions = input.questions.map((candidate): ClaudeQuestion => {
     if (!isRecord(candidate)) {
       throw new OpensteerError({
         code: "harness_error",
         message: "Claude emitted an invalid question",
       });
     }
-    const providerPrompt = requireNonEmptyString(candidate.question, "Claude question prompt");
-    const choices = parseQuestionChoices(candidate.options);
-    const id = `question_${index + 1}`;
     return {
-      id,
-      providerPrompt,
-      question: {
-        ...(choices ? { choices: [...choices] } : {}),
-        // AskUserQuestion promises the model the person can always answer "Other".
-        custom: true,
-        id,
-        multiSelect: candidate.multiSelect === true,
-        prompt: providerPrompt,
-        secret: false,
-      },
+      ...candidate,
+      question: requireNonEmptyString(candidate.question, "Claude question prompt"),
     };
   });
+  const reserved = new Set(questions.map(({ question }) => question));
+  if (reserved.size === questions.length) return questions;
+  return questions.map((candidate, index) => {
+    const { question, header } = candidate;
+    if (!questions.some((other) => other !== candidate && other.question === question))
+      return candidate;
+    const number = `Question ${index + 1}`;
+    const label = typeof header === "string" && header.trim() ? header.trim() : number;
+    let prompt = `${label}: ${question}`;
+    while (reserved.has(prompt)) prompt = `${number} · ${prompt}`;
+    reserved.add(prompt);
+    return { ...candidate, question: prompt };
+  });
+}
+
+function parseQuestion(candidate: ClaudeQuestion, index: number): ParsedQuestion {
+  const providerPrompt = candidate.question;
+  const choices = parseQuestionChoices(candidate.options);
+  const id = `question_${index + 1}`;
+  return {
+    id,
+    providerPrompt,
+    question: {
+      ...(choices ? { choices: [...choices] } : {}),
+      // AskUserQuestion promises the model the person can always answer "Other".
+      custom: true,
+      id,
+      multiSelect: candidate.multiSelect === true,
+      prompt: providerPrompt,
+      secret: false,
+    },
+  };
 }
 
 function parseQuestionChoices(value: unknown): RequestFormField["choices"] {
@@ -7121,32 +7274,72 @@ const claudeTerminalFailures: Partial<
   turn_setup_failed: "Claude could not start the turn.",
 };
 
+function claudeRefusal(
+  reply: ReturnType<typeof claudeReply>,
+  credential: LiveQuery["credential"] | undefined,
+  detail: string,
+): ClaudeProviderFailure | undefined {
+  if (reply === "forbidden") {
+    return {
+      category: "provider_error",
+      code: "api_error_403",
+      message: detail,
+      preserveSession: true,
+      retryable: false,
+    };
+  }
+  if (reply === "unauthorized" || reply === "account" || reply === "plan") {
+    let message: string;
+    if (credential === "api-key") {
+      message =
+        "The provider rejected the API key. Enter another key in AI settings, then send the message again.";
+    } else if (credential === "cloud-identity") {
+      message =
+        "The provider rejected this computer’s cloud credentials. Renew them and try again.";
+    } else if (reply === "account") {
+      message = claudeOrganizationRefusal;
+    } else if (reply === "plan") {
+      message =
+        "Your plan may have ended or may not include Claude Code. Sign in with another account that has access.";
+    } else {
+      const explanation = detail || "This Claude sign-in is no longer valid";
+      message = `${explanation.replace(/[.]$/u, "")}. Sign in to Claude again.`;
+    }
+    return {
+      category: "auth_error",
+      code: credential === "api-key" ? "invalid_api_key" : "authentication_failed",
+      message,
+      preserveSession: false,
+      retryable: false,
+    };
+  }
+  if (reply === "billing" || reply === "model") {
+    return {
+      category: "provider_error",
+      code: reply === "billing" ? "billing_error" : "model_not_found",
+      message:
+        reply === "billing"
+          ? "Claude reported a billing problem. Check your credits and payment details, then send the message again."
+          : "This model isn’t available to this Claude account. Choose another model and send the message again.",
+      preserveSession: false,
+      retryable: false,
+    };
+  }
+  return undefined;
+}
+
 function classifyClaudeResult(
   result: SDKResultMessage,
   assistantError: ClaudeAssistantError | undefined,
   assistantText: string,
   planRejection: { readonly resetAt?: string } | undefined,
+  credential: LiveQuery["credential"] | undefined,
 ): ClaudeProviderFailure | undefined {
   const reason = result.terminal_reason;
   const status = result.subtype === "success" ? result.api_error_status : undefined;
   const terminalDetail = reason === undefined ? undefined : claudeTerminalFailures[reason];
   if (result.subtype === "success" && !result.is_error && !terminalDetail && (status ?? 0) < 400)
     return undefined;
-  const authenticationFailed =
-    status != null
-      ? status === 401 || status === 403
-      : assistantError?.code === "authentication_failed" ||
-        assistantError?.code === "cloud_credential_error";
-  const serverError =
-    status != null
-      ? status >= 500
-      : assistantError?.code === "overloaded" || assistantError?.code === "server_error";
-  const transient =
-    serverError ||
-    status === 429 ||
-    (status == null && assistantError?.code === "rate_limit") ||
-    reason === "model_error";
-
   const filteredErrors = result.subtype === "success" ? [] : stripEdeDiagnostics(result.errors);
   const reported =
     result.subtype === "success"
@@ -7179,19 +7372,18 @@ function classifyClaudeResult(
     reported ||
     cleanAssistantText ||
     "Claude execution failed";
-  if (authenticationFailed) {
-    return {
-      category: "auth_error",
-      code: "authentication_failed",
-      message: status === 403 ? detail : `${detail}. Sign in to Claude again.`,
-      preserveSession: false,
-      retryable: false,
-    };
-  }
+  const reply = claudeReply(status, assistantError?.code, detail);
+  const refusal = claudeRefusal(
+    reply,
+    credential,
+    status != null && reply === "unauthorized" ? "" : detail,
+  );
+  if (refusal) return refusal;
+  const transient = reply === "temporary" || reply === "rate" || reason === "model_error";
   const explicitQuota =
     /\b(?:insufficient_quota|usage_limit_exceeded|(?:account|monthly|weekly|subscription) (?:quota|usage limit) (?:exhausted|exceeded|reached))\b/iu;
   if (
-    !serverError &&
+    reply !== "temporary" &&
     ((planRejection !== undefined && (status == null || status === 429)) ||
       gatewayCooldown !== undefined ||
       explicitQuota.test(reported) ||
@@ -7220,11 +7412,13 @@ function classifyClaudeResult(
     message:
       status === 529
         ? "Claude API is overloaded (529). Try again shortly."
-        : status === 429
+        : reply === "rate"
           ? "Claude API rate limit reached. Try again later."
-          : result.subtype === "success"
-            ? detail
-            : `${result.subtype}: ${detail}`,
+          : reply === "temporary"
+            ? "Claude couldn’t complete the request. Try again in a moment."
+            : result.subtype === "success"
+              ? detail
+              : `${result.subtype}: ${detail}`,
     preserveSession:
       (transient || terminalDetail !== undefined || status != null) &&
       reason !== "turn_setup_failed" &&

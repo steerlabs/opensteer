@@ -13,7 +13,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 import { createId, ThreadIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 /*
  * Schedules and one schedule, driven over the real MockHostClient's triggers
@@ -758,6 +758,36 @@ describe("One schedule", () => {
     expect(screen.textContent).not.toMatch(/lost contact|Change time/i);
   });
 
+  it("shows when a late run started and when it was due", async () => {
+    const f = host();
+    const summary = await named(f, "Morning email summary");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const run = detail.occurrences[0]!;
+    const now = Date.now();
+    const due = new Date(now - 3_600_000).toISOString();
+    const startedAt = new Date(now - 60_000).toISOString();
+    f.get.mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        occurrences: [
+          {
+            ...run,
+            createdAt: due,
+            startedAt,
+            completedAt: new Date(now).toISOString(),
+            ranLate: true,
+            event: { ...run.event, source: { kind: "schedule", scheduledFor: due } },
+          },
+        ],
+      },
+    });
+    const screen = detailScreen(summary.id);
+    await shown(screen, "Recent runs", "the schedule never loaded");
+    expect(screen.textContent).toContain(formatMoment(startedAt, now));
+    expect(screen.textContent).toContain(`Due ${formatMoment(due, now, true)}`);
+  });
+
   it("shows Archived even if the last scheduled run succeeded", async () => {
     const f = host();
     const summary = await named(f, "Reminder: renew passport");
@@ -786,6 +816,48 @@ describe("One schedule", () => {
     expect(screen.textContent).not.toContain("Each run posts");
     expect(screen.querySelector("main div[aria-label]")?.getAttribute("aria-label")).toBe(
       "Archived",
+    );
+  });
+
+  it("opens both task results from one scheduled run at their own messages", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 0, 7, 8, 30) });
+    onTestFinished(() => void vi.useRealTimers());
+    const f = host();
+    const summary = await named(f, "Nightly typecheck");
+    const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const completed = detail.downstreamRuns[0]!;
+    const other = { ...f.snapshot().threads[0]!, id: createId("thread"), title: "Review warnings" };
+    const seed = createId("message");
+    const waiting = {
+      occurrenceId: completed.occurrenceId,
+      threadTitle: other.title,
+      run: {
+        ...completed.run,
+        id: createId("run"),
+        threadId: other.id,
+        activationInputId: seed,
+        seedInputId: seed,
+        status: "waiting" as const,
+        completedAt: null,
+      },
+    };
+    const results = [completed, waiting];
+    f.get.mockResolvedValue({ ok: true, data: { ...detail, downstreamRuns: results } });
+    const screen = await act(async () => detailScreen(summary.id));
+    await shown(screen, "Recent runs", "the schedule never loaded");
+    expect(screen.textContent).toContain(`Waiting in ${other.title}`);
+    expect(button(screen, /Waiting in/).disabled).toBe(true);
+    f.emit({ threads: [...f.snapshot().threads, other] });
+    press(button(screen, /Opensteer replied in/));
+    press(button(screen, /Waiting in/));
+    expect(pushed()).toEqual(
+      results.map(({ run }) => ({
+        payload: {
+          name: "Thread",
+          params: { deploymentId, threadId: run.threadId, messageId: run.seedInputId },
+        },
+        type: "PUSH",
+      })),
     );
   });
 

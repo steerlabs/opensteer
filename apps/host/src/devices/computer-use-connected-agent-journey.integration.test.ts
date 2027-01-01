@@ -1422,7 +1422,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         resume.resolve();
         if (source === "script")
           expect(await running).toMatchObject({ error: { code: "device-stopped" } });
-        else expect(await running).toMatchObject({ status: "unknown" });
+        else
+          await expect(running).rejects.toMatchObject({
+            receipt: { status: "failed" },
+            cause: { code: "not_found" },
+          });
         expect(s.fake.received("installed_apps")).toBe(0);
       } finally {
         gate.mockRestore();

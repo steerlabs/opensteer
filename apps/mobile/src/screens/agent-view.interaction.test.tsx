@@ -229,6 +229,8 @@ describe("a connected agent's one view on the phone", () => {
   });
 
   it("names the agent, opens its Settings from Access, and shows its work oldest first", async () => {
+    // Midnight would split the two steps on this page into separate rows.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 30, 12) });
     const client = scene();
     await open(mockAgentWorkAgents.working, client);
     await vi.waitFor(() => expect(byTestId("agent-dock")).toHaveLength(1));

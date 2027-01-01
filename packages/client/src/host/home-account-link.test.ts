@@ -98,6 +98,9 @@ describe("a Home's Account link, without Remote access", () => {
   it("offers no unlink on a Cloud Computer, which stays linked to its owner", async () => {
     const { client } = fixture({ ...unlinked, accountLink: link("active"), managed: true });
     await client.refresh();
-    expect(homeAccountLinkView(client.getSnapshot()).action).toBeNull();
+    const view = homeAccountLinkView(client.getSnapshot());
+    expect(view.action).toBeNull();
+    // A managed computer can be a gift that expires.
+    expect(view.sentence).toBe("You can’t link this Cloud Computer to a different account.");
   });
 });

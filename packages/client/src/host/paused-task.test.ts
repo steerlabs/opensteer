@@ -110,6 +110,15 @@ describe("a task paused signed out", () => {
     );
   });
 
+  it("offers sign-in on the refused account even when a local check still sees a sign-in", () => {
+    expect(
+      view({ checked: true, placements: [spare, account({ reportedSignedOut: true })] }),
+    ).toMatchObject({
+      note: "The provider rejected the sign-in for Muse Work. Sign in again to continue.",
+      signIn: { buttonLabel: "Sign in", placement: { harnessInstanceId: "hin_work" } },
+    });
+  });
+
   it("names a local sign-in by where it comes from", () => {
     const local = account({
       ...signedOut,

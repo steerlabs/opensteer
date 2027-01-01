@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { classifyHref } from "@opensteer/core";
 import { collectComposerTokens, fileIcon, hrefIcon } from "@opensteer/client/references";
 import {
@@ -8,13 +15,15 @@ import {
   fileSearchTrouble,
   foundFileFolder,
   foundFileName,
+  sameItems,
   searchCommands,
   type ComposerLinkCandidate as HostLinkCandidate,
   type FileSearchPlace,
   type HostClient,
+  type HostSnapshot,
   type PlaceItem,
 } from "@opensteer/client/host";
-import { useFileSearch } from "@opensteer/client/react";
+import { useFileSearch, useHostSelectorWhen } from "@opensteer/client/react";
 import type { FoundFile, HarnessCommand } from "@opensteer/protocol";
 import { Icon, type IconName } from "./icon.js";
 import { referenceGlyphs } from "./references/reference-glyphs.js";
@@ -101,11 +110,14 @@ export function referencePickerRows(
   links: readonly ComposerLinkCandidate[],
   places: readonly PlaceItem[],
   files: readonly FoundFile[] = [],
+  chosenLink?: string,
 ): readonly ReferencePickerRow[] {
   const grouped = new Map<string, ReferencePickerRow[]>();
   for (const candidate of links) {
     const { group, glyph } = referenceGroup(candidate);
     const rows = grouped.get(group) ?? [];
+    // A newer task can push the chosen match past the cutoff. Keep it in the last slot.
+    if (rows.length === perGroup && candidate.key === chosenLink) rows.pop();
     if (rows.length < perGroup) rows.push({ kind: "link", candidate, glyph, group });
     grouped.set(group, rows);
   }
@@ -241,7 +253,8 @@ export function ComposerReferencePicker({
 }
 
 interface MentionQuery {
-  readonly active: number;
+  /** Follow the first result until an arrow chooses a link by key or another row by index. */
+  readonly choice: number | string | null;
   readonly kind: "command" | "mention";
   /** No room for the list above the words: it opens below them. */
   readonly below: boolean;
@@ -250,6 +263,14 @@ interface MentionQuery {
   /** Where the "@" or "/" is in the source. */
   readonly start: number;
 }
+
+const taskDirectory = ({ threads, tasks, activeTasks, doneTasks }: HostSnapshot) => [
+  threads,
+  tasks?.entries,
+  activeTasks,
+  doneTasks,
+];
+const closedDirectory: ReturnType<typeof taskDirectory> = [];
 
 /**
  * The `@` and `/` list for one editor: an "@query" at a word start, or a "/query" that opens the
@@ -288,6 +309,17 @@ export function useReferencePicker({
   readonly read: () => void;
 } {
   const [mention, setMention] = useState<MentionQuery | null>(null);
+  const choice = mention?.choice ?? 0;
+  const chosenLink = typeof choice === "string" ? choice : undefined;
+  // A task can change in the directory without changing the shell's loaded threads.
+  // If an arrow chose another row by index, leave the tasks above it in place.
+  useHostSelectorWhen(
+    hostClient,
+    links !== null && mention?.kind === "mention" && typeof mention.choice !== "number",
+    taskDirectory,
+    closedDirectory,
+    sameItems,
+  );
   const found = useFileSearch(
     files?.client ?? null,
     files?.place ?? null,
@@ -305,7 +337,23 @@ export function useReferencePicker({
           links?.(mention.query) ?? [],
           places?.(mention.query) ?? [],
           found.entries,
+          chosenLink,
         );
+  const activeIndex = (rows: readonly ReferencePickerRow[]) =>
+    typeof choice === "string"
+      ? rows.findIndex((row) => row.kind === "link" && row.candidate.key === choice)
+      : rows[choice]
+        ? choice
+        : 0;
+  const active = activeIndex(rows);
+  // A directory update can empty the list without changing the query. Editing or closing
+  // replaces the query, so an unmatched word can still be sent normally.
+  const shownDefault = useRef<MentionQuery | null>(null);
+  const firstKind = rows[0]?.kind;
+  useLayoutEffect(() => {
+    if (!mention || firstKind)
+      shownDefault.current = firstKind === "link" && mention?.choice === null ? mention : null;
+  }, [firstKind, mention]);
   const note = found.trouble
     ? fileSearchTrouble(found.trouble, files?.computer ?? null)
     : found.searching
@@ -340,10 +388,14 @@ export function useReferencePicker({
     const caret = control.coordsAt(start);
     const offset = caret && box ? caret.left - box.getBoundingClientRect().left : 0;
     const space = box ? mentionRoom(box) : null;
+    const kind = command === null ? "mention" : "command";
     setMention((current) => ({
       // Another word lists other rows: the best of them is the one Enter takes.
-      active: current?.start === start && current.query === query ? current.active : 0,
-      kind: command === null ? "mention" : "command",
+      choice:
+        current?.start === start && current.query === query && current.kind === kind
+          ? current.choice
+          : null,
+      kind,
       below: space !== null && space.above < mentionListHeight && space.below > space.above,
       left: Math.max(0, Math.min(offset, room - Math.min(300, room))),
       query,
@@ -361,15 +413,30 @@ export function useReferencePicker({
     onPick?.(row);
   };
   const keyDown = (event: KeyboardEvent): boolean => {
-    if (!mention || rows.length === 0) return false;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      setMention({ ...mention, active: (mention.active + step + rows.length) % rows.length });
+    if (!mention) return false;
+    if (rows.length === 0 && chosenLink === undefined && shownDefault.current !== mention)
+      return false;
+    if (rows.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const next =
+        event.key === "ArrowDown"
+          ? (active + 1) % rows.length
+          : active > 0
+            ? active - 1
+            : rows.length - 1;
+      const row = rows[next]!;
+      setMention({ ...mention, choice: row.kind === "link" ? row.candidate.key : next });
       return true;
     }
     if (event.key === "Enter" || event.key === "Tab") {
-      const row = rows[mention.active] ?? rows[0];
+      let row = rows[active];
+      // Editors with only a lookup (such as a queued edit) cannot subscribe to the directory.
+      if (!hostClient && links && row?.kind === "link") {
+        const latest = referencePickerRows(links(mention.query), [], [], chosenLink);
+        row = latest[activeIndex(latest)];
+      }
+      // A rename can remove even the last match. Don't substitute another row or send the draft.
       if (row) pick(row);
+      else setMention(null);
       return true;
     }
     if (event.key === "Escape") {
@@ -380,13 +447,13 @@ export function useReferencePicker({
     return false;
   };
   return {
-    activeId: rows.length > 0 && mention ? optionId(mention.active) : undefined,
+    activeId: rows[active] ? optionId(active) : undefined,
     close: () => setMention(null),
     expanded: mention !== null && rows.length > 0,
     keyDown,
     list: mention ? (
       <ComposerReferencePicker
-        active={mention.active}
+        active={active}
         below={mention.below}
         hostClient={hostClient}
         left={mention.left}

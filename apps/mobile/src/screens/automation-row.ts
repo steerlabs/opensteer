@@ -54,7 +54,8 @@ export function automationRow(
   const paused = item.status === "paused" && problem === null;
   const latest = item.latestOccurrence;
   const run = latestRun(latest, now);
-  const active = latest?.status === "running" || latest?.status === "pending";
+  const active =
+    latest?.status === "running" ? "Running" : latest?.status === "pending" ? "Queued" : null;
   const cadence =
     paused && item.source.kind === "schedule" && item.source.schedule.kind === "at"
       ? `Set for ${formatMoment(item.source.schedule.at, now, true)}`
@@ -67,7 +68,7 @@ export function automationRow(
         : item.kind === "watch"
           ? watchTrailing(item.watch)
           : active && run !== null
-            ? { kind: "state", text: run.tone === "warn" ? "Waiting" : "Running", tone: "accent" }
+            ? { kind: "state", text: run.tone === "warn" ? "Waiting" : active, tone: "accent" }
             : item.nextFireAt === null
               ? null
               : {

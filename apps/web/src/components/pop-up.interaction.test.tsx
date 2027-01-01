@@ -3,7 +3,14 @@
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PopUpProvider, usePopUps, useStandingPopUp, type PopUp, type PopUps } from "./pop-up.js";
+import {
+  PopUpProvider,
+  usePopUpPlacement,
+  usePopUps,
+  useStandingPopUp,
+  type PopUp,
+  type PopUps,
+} from "./pop-up.js";
 
 /*
  * What can go wrong: a pop-up leaves while somebody is reading it or while the window is behind
@@ -94,6 +101,45 @@ it("keeps the standing notice’s room while a short confirmation takes its plac
   expect(room()).toBe("");
 });
 
+it("shows one notice at a time under Settings, and takes room for that one alone", () => {
+  const room = () => document.documentElement.style.getPropertyValue("--standing-pop-up-foot");
+  // A confirmation and the notice below it, 24px above the window's foot.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, window.innerHeight - 142, 448, 118),
+  );
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(66);
+  function UnderSettings({ standing }: { readonly standing: PopUp | null }) {
+    const place = usePopUpPlacement();
+    useEffect(() => place?.({ element: document.body, at: "settings" }), [place]);
+    return <Holder standing={standing} />;
+  }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  const show = (standing: PopUp | null) =>
+    act(() =>
+      root!.render(
+        <PopUpProvider>
+          <UnderSettings standing={standing} />
+        </PopUpProvider>,
+      ),
+    );
+  show(null);
+  expect(room()).toBe("");
+  act(() => popUps.done("Saved"));
+  expect(room()).toBe("");
+  act(() => popUps.failed("Not sent"));
+  show({ title: "Connected", layout: "agent-access" });
+  expect(titles()).toEqual(["Saved", "Connected"]);
+  expect(room()).toBe("90px");
+  wait(5_000);
+  expect(titles()).toEqual(["Connected"]);
+  expect(room()).toBe("90px");
+  show(null);
+  expect(titles()).toEqual(["Not sent"]);
+  expect(room()).toBe("90px");
+  act(() => cards()[0]!.querySelector<HTMLElement>(".pop-up__close")!.click());
+  expect(room()).toBe("");
+});
+
 it("leaves by itself, but never while it is hovered, focused or behind another window", () => {
   render();
   act(() => popUps.done("Saved"));
@@ -178,5 +224,39 @@ it("stands for a question until it is answered, and closed, stays away until it 
   render({ ...ask, title: "Send the reply to Ana?" });
   expect(titles()).toEqual(["Send the reply to Ana?"]);
   render(null);
+  expect(titles()).toEqual([]);
+});
+
+it("keeps unanswered questions queued while a compact Home shows one notice", () => {
+  function Home() {
+    const place = usePopUpPlacement();
+    useEffect(() => place?.({ element: document.body, at: "foot", compact: true }), [place]);
+    return <Holder standing={null} />;
+  }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    root!.render(
+      <PopUpProvider>
+        <Home />
+      </PopUpProvider>,
+    ),
+  );
+  const answer = vi.fn();
+  act(() => {
+    popUps.show("continue", {
+      title: "Continue?",
+      tone: "asking",
+      action: { label: "Yes", run: answer },
+    });
+    popUps.failed("Not sent");
+    popUps.done("Saved");
+  });
+  expect(titles()).toEqual(["Saved"]);
+  wait(60_000);
+  expect(titles()).toEqual(["Not sent"]);
+  act(() => cards()[0]!.querySelector<HTMLElement>(".pop-up__close")!.click());
+  expect(titles()).toEqual(["Continue?"]);
+  act(() => cards()[0]!.querySelector<HTMLElement>(".pop-up__action")!.click());
+  expect(answer).toHaveBeenCalledTimes(1);
   expect(titles()).toEqual([]);
 });

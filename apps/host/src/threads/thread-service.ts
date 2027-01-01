@@ -98,6 +98,7 @@ export type ThreadServiceStore = Pick<
   | "clearThreadStartHold"
   | "confirmThreadUnconfirmedStop"
   | "company"
+  | "harnessCatalogView"
   | "getModelAccess"
   | "getEnvironment"
   | "findThreadCreationByIdempotency"
@@ -473,21 +474,26 @@ export class ThreadService {
   ): Promise<NonNullable<EnqueueThreadInputRequest["validateExecution"]>> {
     const { store, runners } = this.options;
     const access = await store.getModelAccess();
-    return (environmentId, account, mode, catalog, movedAlong = false) => ({
-      accessModes: assertAccessModeEnforceable(
-        runners,
-        environmentId,
-        account.driverKind,
-        mode,
-        store.company.policy,
-      ),
-      modelSelection: carried
-        ? selection
-        : movedAlong && catalog?.status !== "ready"
-          ? allowedModelSelection(selection, access(account))
-          : assertModelSelectionAvailable(catalog ?? undefined, selection, access(account))
-              .modelSelection,
-    });
+    return (environmentId, account, mode, recorded, movedAlong = false) => {
+      // Read inside the send's own transaction, so not through the store's view yet.
+      const catalog =
+        recorded && (store.harnessCatalogView?.now(environmentId, recorded) ?? recorded);
+      return {
+        accessModes: assertAccessModeEnforceable(
+          runners,
+          environmentId,
+          account.driverKind,
+          mode,
+          store.company.policy,
+        ),
+        modelSelection: carried
+          ? selection
+          : movedAlong && catalog?.status !== "ready"
+            ? allowedModelSelection(selection, access(account))
+            : assertModelSelectionAvailable(catalog ?? undefined, selection, access(account))
+                .modelSelection,
+      };
+    };
   }
   private attachmentCheck(
     content: Command<"thread.start">["content"],

@@ -63,6 +63,8 @@ export function sendHeldTabClose(contents: WebContents) {
 export function desktopBrowserAppShortcut(input: Input): boolean {
   const command = process.platform === "darwin" ? input.meta : input.control;
   const key = input.key.toLowerCase();
+  // Settings has no menu accelerator to catch the shortcut after page dispatch.
+  if (key === ",") return command && input.meta !== input.control && !input.alt && !input.shift;
   return (
     workspaceTabCommand(input) !== null ||
     desktopQuitShortcut(input, process.platform) ||

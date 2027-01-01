@@ -498,6 +498,7 @@ function handleClientMethod(message) {
       accountRead = true;
       requireInitialized(message);
       const signedOut =
+        scenario === "account-signed-out" ||
         scenario.startsWith("device-auth") ||
         scenario === "signed-out-without-auth-flag" ||
         scenario === "cold-preparation";
@@ -562,6 +563,10 @@ function handleClientMethod(message) {
     }
     case "account/login/start":
       requireInitialized(message);
+      if (scenario === "device-auth-disabled") {
+        send({ id: message.id, error: { code: -32600, message: "device_code_auth_disabled" } });
+        break;
+      }
       if (message.params?.type === "apiKey") {
         send({ id: message.id, result: { type: "apiKey" } });
         break;
@@ -624,14 +629,20 @@ function handleClientMethod(message) {
           },
         });
       } else if (scenario !== "device-auth-pending") {
+        const error =
+          scenario === "device-auth-expired"
+            ? "expired_token"
+            : scenario === "device-auth-failure"
+              ? "Fake sign-in declined"
+              : null;
         setTimeout(
           () =>
             send({
               method: "account/login/completed",
               params: {
-                error: scenario === "device-auth-failure" ? "Fake sign-in declined" : null,
+                error,
                 loginId: "fake-device-login",
-                success: scenario !== "device-auth-failure",
+                success: error === null,
               },
             }),
           25,
@@ -805,6 +816,10 @@ function handleClientMethod(message) {
       break;
     case "thread/fork": {
       requireInitialized(message);
+      if (scenario === "refuse-fork") {
+        send({ id: message.id, error: { code: -32603, message: "Cannot fork this conversation" } });
+        break;
+      }
       const id = "codex-copy";
       loadThread(id, message);
       const last = scenario === "fork-ignored" ? "later" : message.params.lastTurnId;
@@ -813,6 +828,17 @@ function handleClientMethod(message) {
     }
     case "thread/start": {
       requireInitialized(message);
+      if (process.argv.includes("--timeout-start")) {
+        send({ id: message.id, error: { code: -32001, message: "Start timed out" } });
+        break;
+      }
+      if (scenario === "refuse-start" && threads.size > 0) {
+        send({
+          id: message.id,
+          error: { code: -32603, message: "Cannot start this conversation" },
+        });
+        break;
+      }
       let threadId = reusedThreadId;
       if (message.params.ephemeral) {
         threadId = `codex-title-${randomUUID()}`;
@@ -2733,6 +2759,14 @@ function handleTurnStart(message) {
   }
   if (scenario === "notifications") {
     void notificationsTurn(message.params?.input ?? [], threadId, turnId);
+    return;
+  }
+  if (process.argv.includes("--refuse-key")) {
+    sendTurnCompleted("failed", { codexErrorInfo: "unauthorized", message: "Key refused" });
+    return;
+  }
+  if (scenario.startsWith("account-") && process.env.FAKE_CODEX_REFUSAL) {
+    sendTurnCompleted("failed", JSON.parse(process.env.FAKE_CODEX_REFUSAL));
     return;
   }
   if (scenario === "usage-limit") {

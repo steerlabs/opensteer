@@ -585,7 +585,7 @@ transition:border-color var(--fast) var(--ease-out),background-color var(--fast)
 .choice{padding:16px 18px}
 .choice__rule,.choice__facts{display:none}
 .choice__short{display:block}
-.moves .btn{flex:1 1 auto;min-height:var(--touch-target)}
+.moves .btn{flex:1 1 auto;min-height:var(--touch-target);white-space:normal;text-align:center}
 }
 
 @keyframes enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}

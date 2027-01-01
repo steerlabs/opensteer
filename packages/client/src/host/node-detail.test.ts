@@ -53,6 +53,39 @@ const reader: SubagentReader = {
   waitingRequests: [],
 };
 
+it("keeps nested helpers visible after the last page when they are the only steps", () => {
+  const parent = nodeTranscriptCard(subject);
+  if (parent?.kind !== "node") throw new Error("Missing parent");
+  const children = Array.from({ length: 32 }, (_, index) => {
+    const id = createId("executionNode");
+    return {
+      ...parent,
+      id: `node:${id}`,
+      nodeId: id,
+      parentNodeId: nodeId,
+      title: `Check ${index}`,
+    };
+  });
+  const page: NodeDetailSnapshot = {
+    threadId,
+    nodeId,
+    node: parent,
+    status: "ready",
+    entries: children.slice(16),
+    hasMore: true,
+    loadingOlder: false,
+    error: null,
+  };
+  expect(subagentDetail(page, parent, reader).state).toBe("ready");
+  const full = subagentDetail({ ...page, entries: children, hasMore: false }, parent, reader);
+  expect(full.state).toBe("ready");
+  expect(full.entries).toHaveLength(children.length);
+  expect(full.entries[0]).toMatchObject({
+    kind: "agent",
+    card: { opens: { kind: "subagent", threadId, nodeId: children[0]!.nodeId } },
+  });
+});
+
 it("presents every detail state with an immediate card, nested cards and one result", () => {
   const summary = nodeTranscriptCard(subject);
   const child = nodeTranscriptCard({

@@ -9,6 +9,7 @@ import {
   computerGlyph,
   computerVersionLine,
   deviceAsleepDetail,
+  deviceTrafficNotice,
   computerRemovalCopy,
   phoneRemovalWithProfiles,
   deviceTemporaryDetail,
@@ -18,6 +19,7 @@ import {
   hostsDeployment,
   mainDeviceStatus,
   setKeepAwake,
+  shouldOfferDeviceApps,
 } from "@opensteer/client/computers";
 import {
   canRespondToRequests,
@@ -35,6 +37,7 @@ import {
   phoneScreenStatus,
   phoneScreenTurnsOff,
   phoneScreenTurnOffCopy,
+  screenControlAttached,
 } from "@opensteer/client/integrations";
 import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { act, failureWords } from "../use-action.js";
@@ -320,13 +323,16 @@ function DeviceDetail({
           : null;
   const main = home ? mainDeviceStatus(machine, facts) : null;
   const cloud = main && homeKind.kind === "cloud";
-  const asleepDetail = cloud
-    ? main.tone === "asleep"
-      ? deviceWords("devices.asleep.wakes")
-      : null
-    : machine.refused
-      ? null
-      : deviceAsleepDetail(machine);
+  const traffic = deviceTrafficNotice(machine, facts);
+  const asleepDetail =
+    traffic ??
+    (cloud
+      ? main.tone === "asleep"
+        ? deviceWords("devices.asleep.wakes")
+        : null
+      : machine.refused
+        ? null
+        : deviceAsleepDetail(machine));
   const temporaryDetail = deviceTemporaryDetail(machine);
   // As its status line: a phone with the Opensteer app is as the phone is, whatever its screen.
   const statusTone =
@@ -513,7 +519,9 @@ function DeviceDetail({
     }
   }
 
-  const screenSection = phone ? (
+  // A paired screen keeps its controls. A phone without one would only offer app setup.
+  const showScreen = phone && (screenControlAttached(machine) || shouldOfferDeviceApps(snapshot));
+  const screenSection = showScreen ? (
     <PhoneSection
       hostClient={hostClient}
       hostConnected={canRespondToRequests(snapshot)}
@@ -638,7 +646,7 @@ function DeviceDetail({
                       : `computer-status__dot computer-status__dot--${statusTone}`
                   }
                 />
-                {deviceStatusLine(machine)}
+                {traffic && !home ? "Offline" : deviceStatusLine(machine)}
               </span>
               {version ? <span className="computer-header__owner">{version}</span> : null}
               {here ? <HerePin /> : null}
@@ -865,7 +873,7 @@ function DeviceDetail({
           <p>{confirmation.body}</p>
         </Dialog>
       ) : null}
-      {settingUpAgain && hostClient.iphoneSetup && deploymentId.success ? (
+      {showScreen && settingUpAgain && hostClient.iphoneSetup && deploymentId.success ? (
         <AddIphoneDialog
           addingMac={settingUpAgain.addingMac}
           client={hostClient}
@@ -876,7 +884,7 @@ function DeviceDetail({
           port={hostClient.iphoneSetup}
         />
       ) : null}
-      {pluggingIn ? (
+      {showScreen && pluggingIn ? (
         <AndroidScreenSetup
           client={hostClient}
           deploymentName={deploymentName}

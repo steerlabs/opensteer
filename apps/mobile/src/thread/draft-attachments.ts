@@ -1,7 +1,8 @@
 import { useDraftVersion } from "./use-draft-version.js";
-import { classifyClientFailure } from "@opensteer/client/connections";
+import { classifyClientFailure, type ClientFailure } from "@opensteer/client/connections";
 import { type ArtifactContentPart, type Attachment } from "@opensteer/core";
 import {
+  attachmentDiskFullMessage,
   attachmentReservationExpiry,
   isAttachmentReservationStale,
   mutationIdempotencyKey,
@@ -401,7 +402,8 @@ export function useDraftAttachments(options: {
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
-          if (classifyClientFailure(error).kind === "transport") {
+          const failure = classifyClientFailure(error);
+          if (failure.kind === "transport") {
             const connection = client.connection.getSnapshot();
             interrupted.current.set(key, revision);
             if (connection.phase !== "ready" || connection.readyRevision !== revision) {
@@ -415,9 +417,11 @@ export function useDraftAttachments(options: {
           }
           update(key, {
             error:
-              failureWords(error, uploadWords, "This file could not be uploaded.") ??
-              "This file could not be uploaded.",
-            retryable: item.localUri !== null && retryable(error),
+              failure.reason === "disk-full"
+                ? attachmentDiskFullMessage
+                : (failureWords(error, uploadWords, "This file could not be uploaded.") ??
+                  "This file could not be uploaded."),
+            retryable: item.localUri !== null && retryable(failure),
             status: "error",
           });
         },
@@ -744,7 +748,8 @@ function draftFileId(localUri: string): string {
 const uploadWords = { label: "upload this file", done: "uploaded" } as const;
 
 /** Only a refusal of this very file stops it; anything else may go next time. */
-function retryable(error: unknown): boolean {
-  const failure = classifyClientFailure(error);
-  return failure.kind !== "rejection" || failure.code === "not_found";
+function retryable(failure: ClientFailure): boolean {
+  return (
+    failure.kind !== "rejection" || failure.reason === "disk-full" || failure.code === "not_found"
+  );
 }

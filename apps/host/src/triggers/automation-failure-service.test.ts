@@ -418,7 +418,10 @@ it.each([
   },
 );
 
-it("keeps exited-with-code wording for final outcome-unknown notices", async () => {
+it.each([
+  "Automation script exited with code 3: outcome unknown (an effect may have happened)",
+  "Automation script exit status could not be determined.",
+])("does not claim contact was lost when the computer reported %s", async (detail) => {
   vi.useFakeTimers();
   const threadId = createId("thread");
   const notice: PendingAutomationFailure = {
@@ -426,7 +429,7 @@ it("keeps exited-with-code wording for final outcome-unknown notices", async () 
     anchorThreadTitle: "Task",
     attempts: 0,
     createdBy: createId("user"),
-    detail: "Automation script exited with code 3: outcome unknown (an effect may have happened)",
+    detail,
     destinationThreadId: threadId,
     id: crypto.randomUUID(),
     reason: "outcome-unknown",
@@ -461,9 +464,12 @@ it("keeps exited-with-code wording for final outcome-unknown notices", async () 
     const text = enqueueThreadInput.mock.calls[0]?.[0]?.content
       .map((part) => ("text" in part ? part.text : ""))
       .join("");
-    expect(text).toContain(
-      "ended without saying whether its effect happened during its only scheduled run",
-    );
+    expect(text).not.toContain("lost contact");
+    expect(text).toContain("outcome is unknown");
+    if (detail.includes("exited with code"))
+      expect(text).toContain(
+        "ended without saying whether its effect happened during its only scheduled run",
+      );
     expect(text).toContain('action "run_now"');
   } finally {
     await service.close();

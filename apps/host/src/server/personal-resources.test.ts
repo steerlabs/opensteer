@@ -1,6 +1,19 @@
 import { aiPlanMakers, planSignInOff } from "@opensteer/core";
 import { expect, it } from "vitest";
-import { withoutPlanSignIns } from "./personal-resources.js";
+import { includedLease } from "../agents/included-ai.js";
+import { guestComputerFields, withoutPlanSignIns } from "./personal-resources.js";
+
+it("marks a guest even before its Runner joins and after included AI ends, without sharing the grant", () => {
+  expect(guestComputerFields(undefined, true)).toEqual({});
+  for (const policy of [includedLease("waiting"), includedLease("ended"), { grant: "fixture" }]) {
+    expect(guestComputerFields(policy, true)).toEqual({ guestComputer: true });
+  }
+  expect(guestComputerFields(includedLease("key-only"), false)).toEqual({ guestComputer: true });
+  expect(guestComputerFields(includedLease("key-only"), true)).toEqual({
+    guestComputer: true,
+    ownKeyOnly: true,
+  });
+});
 
 type Catalog = Parameters<typeof withoutPlanSignIns>[0];
 

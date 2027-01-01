@@ -50,6 +50,7 @@ import {
   cloudComputerDeployments,
   mainComputerChangeCommand,
   mainComputerStopCommand,
+  shouldOfferDeviceApps,
   type MainComputerSwitchView,
 } from "@opensteer/client/computers";
 import { useSettingsHost } from "./use-settings-host.js";
@@ -103,6 +104,8 @@ export function DevicesSettingsController(): ReactNode {
   });
   const homeKind = home.kind;
   const environments = useHostValue(host, selectEnvironments, undefined);
+  const offerApps = useHostValue(host, shouldOfferDeviceApps, null);
+  if (adding && !offerApps) setAdding(false);
   const mainComputer = useHostValue(host, selectMainComputer, undefined);
   const signIns = useHostValue(host, selectSignInsAfterSwitch, null);
   const resumeRestore = useScreenAction(host, "main-computer-restore-resume", {
@@ -142,13 +145,13 @@ export function DevicesSettingsController(): ReactNode {
   const refused = companyRefuses(snapshot?.company, "phones");
   useLayoutEffect(() => {
     navigation.setOptions(
-      refused === null
+      offerApps && refused === null
         ? headerActions({
             right: { icon: "plus", label: "Add a device", onPress: () => setAdding(true) },
           })
         : { headerRight: undefined, unstable_headerRightItems: undefined },
     );
-  }, [navigation, refused]);
+  }, [navigation, offerApps, refused]);
 
   const here = useMemo(
     (): PhoneHere =>
@@ -177,6 +180,7 @@ export function DevicesSettingsController(): ReactNode {
         live,
         noun: thisPhoneNoun,
         home: homeKind,
+        offerApps,
         environments,
         deploymentName,
       }),
@@ -187,6 +191,7 @@ export function DevicesSettingsController(): ReactNode {
       homeKind,
       iphone.snapshot,
       live,
+      offerApps,
       sessions.data,
       snapshot?.machines,
     ],
@@ -280,7 +285,7 @@ export function DevicesSettingsController(): ReactNode {
   const nativeSections: NativeSettingsSection[] = [
     ...(answer === undefined ? [] : [{ key: "failure", title: "", rows: [], footer: answer }]),
     // The bar's plus has no room for a reason, so a row stands for it.
-    ...(refused === null
+    ...(!offerApps || refused === null
       ? []
       : [
           addSection(
@@ -371,23 +376,25 @@ export function DevicesSettingsController(): ReactNode {
           sections={shownSections}
         />
       )}
-      <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
-        <AddDeviceGuide
-          sections={addDeviceGuideSections({
-            refused,
-            mac: {
-              refused: companyRefuses(snapshot?.company, "computers"),
-              portalOrigin:
-                selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
-              publicOrigin:
-                homeKind.kind === "server"
-                  ? (selection.hostClient?.getSnapshot().identityConfig?.publicOrigin ?? null)
-                  : null,
-              onShareLink: shareMacLink,
-            },
-          })}
-        />
-      </Sheet>
+      {!offerApps ? null : (
+        <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
+          <AddDeviceGuide
+            sections={addDeviceGuideSections({
+              refused,
+              mac: {
+                refused: companyRefuses(snapshot?.company, "computers"),
+                portalOrigin:
+                  selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
+                publicOrigin:
+                  homeKind.kind === "server"
+                    ? (selection.hostClient?.getSnapshot().identityConfig?.publicOrigin ?? null)
+                    : null,
+                onShareLink: shareMacLink,
+              },
+            })}
+          />
+        </Sheet>
+      )}
     </>
   );
 }

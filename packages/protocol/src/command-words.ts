@@ -178,7 +178,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "browser.source.pair": "Pair Chrome",
   "browser.source.rename": "Rename a paired Chrome",
   "browser.source.revoke": "Unpair a Chrome",
-  "browser.session.sign-in": "Copy a Chrome sign-in into a browser",
+  "browser.session.sign-in": "Copy a Chrome sign-in into a browser your agents use",
   "browser.sign-in.copy.dismiss": "Dismiss a sign-in copy result",
   "browser.sign-in.copy": "Copy sign-ins between browsers",
   "browser.sign-in.respond": "Answer a Chrome sign-in Request",
@@ -484,6 +484,8 @@ export interface CommandAutomationContext {
   readonly proposerCanChangeScript?: boolean;
   /** How many secrets this automation holds (count only, never values or names), or `"unknown"` for an unbackfilled pre-0119 sealed row. */
   readonly secretCount?: number | "unknown";
+  /** Whether a connected agent is proposing to act on the person's own automation. */
+  readonly runsAsOwner?: boolean;
 }
 
 /**
@@ -581,8 +583,6 @@ export function commandGives(
       return input.previewOnly
         ? "This uploads and privately tests the server in Opensteer's cloud. The live release stays unchanged."
         : "This version can read the app's secrets and change its live data. Existing links will serve it.";
-    case "browser.session.sign-in":
-      return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
     case "browser.sign-in.copy":
       return shape.class === "approve"
         ? "Your Chrome sign-ins would be copied into a browser your agents use."
@@ -597,10 +597,15 @@ export function commandGives(
     case "trigger.create":
     case "trigger.update":
     case "trigger.reschedule":
-    case "trigger.run": {
+    case "trigger.run":
+    case "trigger.status.set": {
       // Only a face that puts a program on the computer (its script, or when it runs).
-      if (!shape.lineage || !place) return null;
-      const base = `Its script runs ${place.where}${place.name ? ` ${place.name}` : ""}, as ${place.as}.`;
+      if (!shape.lineage) return null;
+      const authority = automation?.runsAsOwner ? "It will still use your access." : null;
+      if (!place) return authority;
+      const parts = [
+        `Its script runs ${place.where}${place.name ? ` ${place.name}` : ""}, as ${place.as}.`,
+      ];
       const changingScript =
         command.type === "trigger.update" &&
         typeof input.input === "object" &&
@@ -608,12 +613,14 @@ export function commandGives(
         (input.input as Record<string, unknown>).script !== undefined;
       const secretCount = automation?.secretCount ?? 0;
       if (changingScript && secretCount === "unknown") {
-        return `${base} The new script receives this automation's stored secrets.`;
+        parts.push("The new script receives this automation's stored secrets.");
+      } else if (changingScript && typeof secretCount === "number" && secretCount > 0) {
+        parts.push(
+          `The new script receives this automation's ${secretCount === 1 ? "1 secret" : `${secretCount} secrets`}.`,
+        );
       }
-      if (changingScript && typeof secretCount === "number" && secretCount > 0) {
-        return `${base} The new script receives this automation's ${secretCount === 1 ? "1 secret" : `${secretCount} secrets`}.`;
-      }
-      return base;
+      if (authority) parts.push(authority);
+      return parts.join(" ");
     }
     case "trigger.secrets.set": {
       if (shape.class === "destroy") {

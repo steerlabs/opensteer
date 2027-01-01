@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ThreadIdSchema, createId } from "@opensteer/core";
 import type { TranscriptFixtureSnapshot } from "@opensteer/client/host";
@@ -70,6 +71,31 @@ const current = () =>
 // gives no way back to the work it was for; or it offers one into a
 // conversation the reader cannot open.
 describe("a helper's place among the reader's tasks", () => {
+  it.each([
+    ["ArrowUp", -1],
+    ["ArrowDown", 1],
+  ] as const)("uses the highlighted task as the starting point for ⌥⌘%s", async (key, step) => {
+    await mount((client) => `/tasks/${withHelper(client, (_, task) => task).helper}`);
+    const rows = [...document.querySelectorAll<HTMLAnchorElement>(".side-task__main[href]")];
+    const at = rows.findIndex((row) => row.getAttribute("aria-current") === "page");
+    expect(at).toBeGreaterThan(0);
+    const next = rows[at + step]!;
+    const back = element<HTMLAnchorElement>(".conv-header__back");
+    back.focus();
+    const event = new KeyboardEvent("keydown", {
+      key,
+      altKey: true,
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      back.dispatchEvent(event);
+    });
+    expect(history.at(-1)?.path).toBe(next.pathname);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
   it("marks the task it works for and leads back to it", async () => {
     let lineage!: ReturnType<typeof withHelper>;
     await mount((client) => {

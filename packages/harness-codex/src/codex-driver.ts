@@ -4,7 +4,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
-import { backgroundLightModels, voiceCallSeed } from "@opensteer/core";
+import {
+  accountAccessRefusal,
+  backgroundLightModels,
+  providerErrorType,
+  voiceCallSeed,
+} from "@opensteer/core";
 import {
   forwardLoopbackOAuthCallback,
   parseLoopbackOAuthAuthorizationUrl,
@@ -223,7 +228,7 @@ const codexComputerUseOutputTokenLimit = 10_000;
 
 const codexAuthenticationTimeoutMs = 10 * 60_000;
 
-/** The longest a stopped conversation has to close before its process is ended instead. */
+/** How long to wait for a conversation to close before leaving a shared server to drain. */
 const codexThreadCloseMaxMs = 10_000;
 
 // Codex answers turn/steer with this JSON-RPC code for every precondition it
@@ -1004,6 +1009,22 @@ async function drainAsyncOutput(output: AsyncIterable<Buffer>): Promise<void> {
   }
 }
 
+/** Device sign-in can be refused before a code is issued or while the person uses it. */
+function deviceSignInGuidance(detail: string): string | undefined {
+  const reason = detail.replaceAll(/[_-]/gu, " ");
+  if (/\bdevice (?:code|auth)[^.\n]*\b(?:disabled|not enabled|turned off)\b/iu.test(reason)) {
+    return "ChatGPT sign-in with a code is turned off. Choose “ChatGPT in browser” or enable device code sign-in in ChatGPT settings.";
+  }
+  if (
+    /\b(?:expired token|(?:device |user )?code (?:has )?expired|device code login timed out)\b/iu.test(
+      reason,
+    )
+  ) {
+    return "The ChatGPT sign-in code expired. Try again to get a new code.";
+  }
+  return undefined;
+}
+
 async function authenticateCodexHarness(
   config: CodexHarnessConfig,
   context: HarnessAuthenticationContext,
@@ -1058,7 +1079,9 @@ async function authenticateCodexHarness(
         : {
             detail:
               typeof params.error === "string" && params.error.trim()
-                ? params.error.slice(0, 500)
+                ? ((mode === "chatgptDeviceCode"
+                    ? deviceSignInGuidance(params.error)
+                    : undefined) ?? params.error.slice(0, 500))
                 : "Codex sign-in was not completed",
             status: "failed",
           };
@@ -1174,6 +1197,10 @@ async function authenticateCodexHarness(
     cleanup();
     lifetime.abort(error);
     await client?.close(0).catch(() => undefined);
+    if (mode === "chatgptDeviceCode" && error instanceof OpensteerError) {
+      const guidance = deviceSignInGuidance(error.message);
+      if (guidance) throw new OpensteerError({ code: error.code, message: guidance });
+    }
     throw error;
   }
 }
@@ -1194,7 +1221,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
   readonly #starting = new Set<Promise<unknown>>();
   /** Ends every process the adapter starts, the account's shared one included. */
   readonly #lifetime = new AbortController();
-  /** The account's shared app-server, or its start in flight, and what it was started with. */
+  /** The account's shared app-server, including its start in flight. */
   #shared: { readonly key: string; readonly server: Promise<CodexAppServer> } | undefined;
 
   constructor(
@@ -1216,9 +1243,8 @@ class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   recycle(): void {
-    const shared = this.#shared;
+    void this.#shared?.server.then((server) => server.recycle()).catch(() => undefined);
     this.#shared = undefined;
-    void shared?.server.then((server) => server.recycle()).catch(() => undefined);
     for (const server of this.#servers) server.recycle();
   }
 
@@ -1426,7 +1452,11 @@ class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   async close(): Promise<void> {
-    await this.#sessions.close();
+    const closing = this.#sessions.close();
+    // The registry waits for openings first. A cancelled opening may itself
+    // need the last sibling to stop before its process can exit.
+    for (const server of this.#servers) if (!server.dedicated) server.stopSessions();
+    await closing;
     this.#shared = undefined;
     this.#lifetime.abort(new Error("Codex adapter closed"));
     await Promise.allSettled(this.#starting);
@@ -1436,6 +1466,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
   #open(context: HarnessSessionContext, mode: SessionMode): Promise<CodexHarnessSession> {
     return CodexHarnessSession.open(
       this.#transport,
+      this.#source.sourceId,
       context,
       mode,
       (lifetime) => this.#server(context, lifetime),
@@ -1446,12 +1477,7 @@ class CodexHarnessAdapter implements HarnessAdapter {
     );
   }
 
-  /**
-   * The app-server a session runs on. Runs of one account share one, started
-   * from nothing that belongs to a Run. A voice call, or a Run the Runner gives
-   * no shared engine, gets a process of its own, which lives until `lifetime`
-   * ends.
-   */
+  /** Only the account's launch is shared. Calls and Run-scoped launches stay dedicated. */
   async #server(context: HarnessSessionContext, lifetime: AbortSignal): Promise<CodexAppServer> {
     this.#sessions.assertOpen();
     const shared = context.sharedEngine;
@@ -1470,22 +1496,18 @@ class CodexHarnessAdapter implements HarnessAdapter {
     ]);
     const current = this.#shared;
     if (current?.key === key) {
-      const server = await current.server.catch(() => undefined);
-      if (server?.usable) return server;
+      const server = await current.server;
+      if (server.accepting) return server;
       if (this.#shared === current) this.#shared = undefined;
-      if (this.#shared) return this.#server(context, lifetime);
-    } else if (current) {
-      this.#shared = undefined;
-      void current.server.then((server) => server.recycle()).catch(() => undefined);
+      return this.#server(context, lifetime);
     }
-    // The account's process outlives the session that asked for it.
-    const started = this.#startServer(context, shared, this.#lifetime.signal);
-    const entry = { key, server: started };
+    if (current) void current.server.then((server) => server.recycle()).catch(() => undefined);
+    const entry = { key, server: this.#startServer(context, shared, this.#lifetime.signal) };
     this.#shared = entry;
-    started.catch(() => {
+    entry.server.catch(() => {
       if (this.#shared === entry) this.#shared = undefined;
     });
-    return started;
+    return entry.server;
   }
 
   #startServer(
@@ -1514,7 +1536,13 @@ class CodexHarnessAdapter implements HarnessAdapter {
       baseEnvironment,
       context.providerState,
       this.#source,
-      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory },
+      {
+        ...context,
+        transport: this.#transport,
+        launch: this.#launch,
+        workingDirectory,
+        signal: lifetime,
+      },
     );
     // A call's text log can hold its session descriptions, so it lives in the
     // call's private directory, removed when the call ends. Codex also keeps a
@@ -1584,6 +1612,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly events: AsyncIterable<HarnessEvent>;
   readonly protocolLogger: ProviderProtocolLogger;
   readonly #acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>;
+  readonly #sourceId: string;
   /**
    * A process of this session's own ends when this does, last of all at stop:
    * the Run's abort must not end it before its turns are told to stop.
@@ -1628,6 +1657,9 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   #codexThreadId: string | undefined;
   #providerSessionReference: string | undefined;
   #stopPromise: Promise<void> | undefined;
+  /** A load without a validated, claimed conversation cannot be undone by unsubscribing. */
+  #unclaimedLoads = 0;
+  #loading: Promise<void> | undefined;
   /**
    * Every turn currently open on Codex for this session (`threadId -> turnId`),
    * root and children alike. Lives on the session so `#unload` still interrupts
@@ -1642,6 +1674,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   private constructor(
     transport: CodexTransport,
+    sourceId: string,
     context: HarnessSessionContext,
     acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>,
     log: HarnessLog | undefined,
@@ -1650,6 +1683,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     retryBudgetMs?: number,
   ) {
     this.#acquire = acquire;
+    this.#sourceId = sourceId;
     this.#transport = transport;
     this.#log = log;
     this.#retryBudgetMs = retryBudgetMs;
@@ -1674,6 +1708,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   static async open(
     transport: CodexTransport,
+    sourceId: string,
     context: HarnessSessionContext,
     mode: SessionMode,
     acquire: (lifetime: AbortSignal) => Promise<CodexAppServer>,
@@ -1692,6 +1727,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
     const session = new CodexHarnessSession(
       transport,
+      sourceId,
       context,
       acquire,
       log,
@@ -1707,24 +1743,28 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         session.#server?.detach(session);
         throw error;
       }
-      // A stop that began during open runs under #stopPromise; awaiting it
-      // waits for #unload / retire to settle on the same evidence.
       const stop = (session.#stopPromise ??= session.#stop(false));
-      try {
-        await stop;
-      } catch (stopError) {
-        const server = session.#server;
+      const server = session.#server;
+      const retireEngine =
+        server && !server.dedicated ? (reason: string) => session.retireEngine(reason) : undefined;
+      const stopped = stop.catch((stopError: unknown) => {
+        server?.detach(session);
         throw new HarnessStopUnprovenError(
           "Codex session could not be proven stopped during startup",
-          {
-            cause: stopError,
-            retireEngine:
-              server && !server.dedicated ? (reason) => session.retireEngine(reason) : undefined,
-          },
+          { cause: stopError, retireEngine },
         );
-      } finally {
-        session.#server?.detach(session);
-      }
+      });
+      // An unanswered load can leave Stop waiting for the last sibling to finish.
+      // Bound only the caller's wait. Stop keeps the session attached until it has proof.
+      if (retireEngine) {
+        await withTimeout(stopped, threadCloseMaxMs, {
+          timeoutError: () =>
+            new HarnessStopUnprovenError(
+              error instanceof Error ? error.message : "Codex session failed to open",
+              { cause: error, retireEngine },
+            ),
+        });
+      } else await stopped;
       throw markOpenStopProven(error);
     }
   }
@@ -1741,18 +1781,19 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     return this.#server?.dedicated === false ? "shared" : "own";
   }
 
-  /** Retires ONLY the shared app-server this session attached to, never another server. */
-  async retireEngine(reason: string): Promise<void> {
+  get engineDraining(): AbortSignal | undefined {
+    return this.#server?.dedicated ? undefined : this.#server?.draining;
+  }
+
+  /** A last-resort Stop has the same scope and proof requirements as an ordinary Stop. */
+  async retireEngine(_reason: string): Promise<void> {
     const server = this.#server;
     if (!server || server.dedicated) return;
-    await server.retire(
-      new OpensteerError({
-        code: "harness_error",
-        message: reason,
-        retryable: true,
-      }),
-      { othersInterrupted: true, initiator: this },
-    );
+    if (this.#processLifetime.signal.aborted) return this.#stopPromise;
+    server.drain(this);
+    // The conversation can close first. Retirement itself requires process exit.
+    void this.stop().catch(() => undefined);
+    await server.waitForExit();
   }
 
   get providerSessionReference(): string {
@@ -2340,7 +2381,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       !this.#sessionApprovalGranted &&
       !this.#pendingRequests.size &&
       !this.#openTurns.size &&
-      this.#server?.usable === true
+      this.#server?.accepting === true
     );
   }
 
@@ -2408,7 +2449,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#context.agentTools.token,
       ...Object.values(this.#context.commandEnvironment),
     ]);
-    await this.#loadThread(server, mode);
+    this.#loading = this.#loadThread(server, mode);
+    await this.#loading;
   }
 
   async #loadThread(server: CodexAppServer, mode: SessionMode) {
@@ -2475,14 +2517,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     const fork = !resume && this.#context.nativeFork;
     let forked;
     if (fork) {
-      const answer = await client
-        .request("thread/fork", {
-          ...params,
-          threadId: fork.reference,
-          lastTurnId: fork.turnId,
-          excludeTurns: false,
-        })
-        .catch(() => undefined);
+      const answer = await this.#requestThreadLoad(client, "thread/fork", {
+        ...params,
+        threadId: fork.reference,
+        lastTurnId: fork.turnId,
+        excludeTurns: false,
+      }).catch(() => undefined);
       // Older servers can silently ignore lastTurnId. Never start a turn on an unverified copy.
       if (
         isRecord(answer) &&
@@ -2496,15 +2536,23 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           forked = answer;
           this.#context = { ...this.#context, initialContext: null };
         } else {
-          await client.request("thread/unsubscribe", { threadId: answer.thread.id });
+          // Unload only a copy this session can claim, never another owner's thread.
+          const copy = validateProviderReference(answer.thread.id);
+          server.claim(copy, this);
+          this.#unclaimedLoads--;
+          await server.unload(
+            copy,
+            this,
+            Math.min(this.#threadCloseMaxMs, this.#transport.requestTimeoutMs),
+          );
         }
       }
-      this.#assertOpening();
+      if (!forked) this.#assertOpening();
     }
     const rawResult =
       resume && prior
         ? await this.#resumeNativeThread(server, client, prior, params)
-        : (forked ?? (await client.request("thread/start", params)));
+        : (forked ?? (await this.#requestThreadLoad(client, "thread/start", params)));
     const result = requireObject(rawResult, `${method} result`);
     const thread = requireObject(result.thread, `${method} result.thread`);
     const reference = validateProviderReference(
@@ -2515,30 +2563,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         `Codex thread/resume returned ${reference} while Opensteer requested ${prior}`,
       );
     }
-    server.clearUnloadWaiter(reference);
+    // Stop may have arrived while the load was in flight. Claim the reply
+    // before checking cancellation so the waiting stop can unload it.
     this.#codexThreadId = reference;
     this.#resumedConversation = resume || !!forked;
-    if (this.#closed) {
-      // Stopped while Codex was loading it: wait for any in-flight stop, then
-      // ensure nothing this load brought in stays loaded.
-      try {
-        await this.#stopPromise;
-        server.claim(reference, this);
-        await this.#unload(server, undefined);
-      } catch (stopError) {
-        throw new HarnessStopUnprovenError(
-          "Codex session could not be proven stopped during startup",
-          {
-            cause: stopError,
-            retireEngine: !server.dedicated ? (reason) => this.retireEngine(reason) : undefined,
-          },
-        );
-      } finally {
-        server.detach(this);
-      }
-      this.#assertOpening();
-    }
     server.claim(reference, this);
+    server.clearUnloadWaiter(reference);
+    this.#unclaimedLoads--;
+    this.#assertOpening();
     await assertOpensteerMcpServers(
       client,
       reference,
@@ -2557,6 +2589,22 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     this.#needsWarmConfigCheck = false;
     // Publish the reference only once thread startup & MCP verification complete.
     this.#providerSessionReference = reference;
+  }
+
+  /** A load stays outstanding until we claim its thread or receive an explicit refusal.
+   * A timeout leaves it outstanding even if a fallback opens another conversation. */
+  async #requestThreadLoad(
+    client: CodexStdioClient,
+    method: "thread/start" | "thread/fork" | "thread/resume",
+    params: JsonObject,
+  ): Promise<unknown> {
+    this.#unclaimedLoads++;
+    try {
+      return await client.request(method, params);
+    } catch (error) {
+      if (isCodexThreadRpcError(error, [method])) this.#unclaimedLoads--;
+      throw error;
+    }
   }
 
   /**
@@ -2578,7 +2626,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     for (;;) {
       const closeWatcher = server.watchThreadClosed(prior);
       try {
-        return await client.request("thread/resume", params);
+        return await this.#requestThreadLoad(client, "thread/resume", params);
       } catch (error) {
         if (!unarchived && isCodexResumeArchivedError(error)) {
           unarchived = true;
@@ -2681,7 +2729,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         output: "Codex reloaded this conversation after its configuration changed.",
       });
     }
-    await this.#loadThread(server, { reference: threadId, type: "resume" });
+    this.#loading = this.#loadThread(server, { reference: threadId, type: "resume" });
+    await this.#loading;
   }
 
   async #reconcileBackgroundTerminalsOnResume(
@@ -2719,6 +2768,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     turnId: string,
     timeoutMs?: number,
   ): Promise<unknown> | undefined {
+    if (!this.#server?.owns(threadId, this)) return undefined;
     const key = `${threadId}\u0000${turnId}`;
     if (this.#interruptedTurns.has(key)) return undefined;
     this.#interruptedTurns.add(key);
@@ -2850,12 +2900,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       if (server?.dedicated) await server.close();
       else if (server) {
         try {
+          if (this.#unclaimedLoads) {
+            // Do not admit another session. With siblings still attached a
+            // late load can answer and give us a specific thread to unload.
+            server.drain(this);
+            await this.#loading?.catch(() => undefined);
+          }
           await this.#unload(server, active);
-        } catch (error) {
-          await server.retire(
-            toHarnessError(error, "Codex session stop failed, so its app-server was ended"),
-            { othersInterrupted: true, initiator: this },
-          );
+          if (this.#unclaimedLoads) await server.waitForExit();
+        } catch {
+          server.drain(this);
+          await server.waitForExit();
         }
         // Its conversation closed, or its server is gone: the turn is over.
         if (active && !active.terminal) this.#publishTerminal(active, "interrupted");
@@ -2875,8 +2930,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * Leaves nothing of this session on the shared app-server. Its turns are
    * stopped and its conversations unloaded, which is what ends their
    * commands' terminals and code-mode sessions. A conversation Codex does not
-   * close cannot be proven stopped: the process ends, and the account's next
-   * session starts on a new one.
+   * close keeps Stop pending until close is confirmed or the process exits
+   * after the other owners finish.
    */
   async #unload(server: CodexAppServer, active: ActiveTurn | undefined): Promise<void> {
     // A server that failed is ended; its exit is what proves its conversations gone.
@@ -2968,17 +3023,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       await server.close();
       return;
     }
-    if (unclosed.size === 0 && server.threadsOf(this).length === 0) return;
-    // The account's other conversations on it end with it: their turns were
-    // cut short, not failed.
-    await server.retire(
-      new OpensteerError({
-        code: "harness_error",
-        message: "Codex did not close a stopped conversation, so its app-server was ended",
-        retryable: true,
-      }),
-      { othersInterrupted: true, initiator: this },
-    );
+    if (server.threadsOf(this).length > 0) await server.finishUnload(this);
   }
 
   /** A frame of one of this session's conversations. A frame it cannot read ends only this session. */
@@ -3018,14 +3063,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     }
   }
 
-  serverFailed(
-    error: OpensteerError,
-    options?: { readonly interrupted?: boolean; readonly engineRetired?: boolean },
-  ): void {
-    this.#handleConnectionFailure(error, {
-      interrupted: options?.interrupted === true,
-      engineRetired: options?.engineRetired === true,
-    });
+  serverFailed(error: OpensteerError): void {
+    this.#handleConnectionFailure(error);
   }
 
   requestTimedOut(error: OpensteerError): void {
@@ -5043,12 +5082,27 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     active.retry.dispose();
     const server = this.#server;
     const rawCode = codexErrorCode(error);
+    if (rawCode === "unauthorized" || rawCode === "authentication_required") {
+      // A compatible endpoint always uses its own key. For first-party
+      // accounts ask the same process that handled the turn, without renewing.
+      if (this.#sourceId === codexCompatibleSourceId) {
+        this.#publishFailure(active, error, { codeOverride: "invalid_api_key" });
+        return;
+      }
+      active.resolvingFailure = true;
+      void codexRefusalCode(server, rawCode).then((codeOverride) => {
+        active.resolvingFailure = false;
+        if (!active.terminal) this.#publishFailure(active, error, { codeOverride });
+      });
+      return;
+    }
     const codexErrorInfo = isRecord(error.details?.codexError)
       ? error.details.codexError.codexErrorInfo
       : undefined;
     const needsQuotaCheck =
       options?.allowQuotaProbeOn429 === true &&
       rawCode !== harnessUsageLimitFailureCode &&
+      rawCode !== "insufficient_quota" &&
       isCodexTransport429(codexErrorInfo);
     const isUsageLimit = rawCode === harnessUsageLimitFailureCode;
     const message =
@@ -5163,6 +5217,11 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           error.message,
           networkCredentialSecrets(this.#context.environment),
         );
+      const guidance = codexAccountGuidance(code);
+      if (guidance) {
+        this.#publish(runFailedEvent({ code, ...guidance }));
+        return;
+      }
       const providerCode = codexProviderFailureCode(error, message);
       const usageLimitResetAt =
         overrides?.usageLimitResetAt !== undefined
@@ -5211,10 +5270,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
    * The Run ends now, as the stop it was asked for if one was, and the session
    * stops, which frees its conversation for the next Run at once.
    */
-  #handleConnectionFailure(
-    error: OpensteerError,
-    options?: { readonly interrupted?: boolean; readonly engineRetired?: boolean },
-  ): void {
+  #handleConnectionFailure(error: OpensteerError): void {
     if (!this.#publisher.unusable) {
       this.#publisher.latchUnusable(error);
       for (const command of this.#background.values())
@@ -5228,14 +5284,8 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       const active = this.#activeTurn;
       if (active) {
         try {
-          if (this.#closed || active.interruptRequested || options?.interrupted === true) {
-            const engineRetired =
-              options?.engineRetired === true && !this.#closed && !active.interruptRequested;
-            this.#publishTerminal(
-              active,
-              "interrupted",
-              engineRetired ? { cause: "engine-retired" } : undefined,
-            );
+          if (this.#closed || active.interruptRequested) {
+            this.#publishTerminal(active, "interrupted");
           } else this.#publishFailure(active, error);
         } catch {
           // The active turn is terminal even when its terminal event could not fit.
@@ -5695,19 +5745,7 @@ async function inspectCodexCompatibleEndpoint(
   );
   const apiKey = await codexSourceApiKey(context.providerState).read();
   if (apiKey === undefined) {
-    return {
-      connections: [
-        {
-          authKind: "api-key",
-          connectionSlot: "primary",
-          label: host,
-          status: "authentication-required",
-        },
-      ],
-      detail: `Add an API key for ${host} before using this account`,
-      setupMethods: [codexCompatibleApiKeySetupMethod],
-      status: "authentication-required",
-    };
+    return compatibleKeyRequired(host, `Add an API key for ${host} before using this account`);
   }
   const timeoutMs = config.answerTimeoutMs ?? compatibleModelsTimeoutMs;
   let payload: unknown;
@@ -5718,6 +5756,16 @@ async function inspectCodexCompatibleEndpoint(
     });
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 401) {
+        return compatibleKeyRequired(host, `${host} rejected this API key. Enter another key.`);
+      }
+      if (response.status === 402) {
+        return {
+          detail: `${host} requires payment. Check your billing and credits there, then try again.`,
+          setupMethods: [codexCompatibleApiKeySetupMethod],
+          status: "unavailable",
+        };
+      }
       return compatibleEndpointUnavailable(host, `it answered HTTP ${response.status}`);
     }
     payload = await readBoundedJson(response, { maximumBytes: compatibleModelsMaxBytes });
@@ -5749,6 +5797,22 @@ async function inspectCodexCompatibleEndpoint(
     models,
     setupMethods: [codexCompatibleApiKeySetupMethod],
     status: "ready",
+  };
+}
+
+function compatibleKeyRequired(host: string, detail: string): HarnessInspectionResult {
+  return {
+    connections: [
+      {
+        authKind: "api-key",
+        connectionSlot: "primary",
+        label: host,
+        status: "authentication-required",
+      },
+    ],
+    detail,
+    setupMethods: [codexCompatibleApiKeySetupMethod],
+    status: "authentication-required",
   };
 }
 
@@ -7661,16 +7725,130 @@ function codexProviderFailureCode(error: OpensteerError, message: string): strin
   return variant === "usageLimitExceeded" ? CHATGPT_USAGE_LIMIT_CODE : undefined;
 }
 
+async function codexRefusalCode(
+  server: CodexAppServer | undefined,
+  refusal: string,
+): Promise<string> {
+  try {
+    const result = await server?.client.request("account/read", { refreshToken: false }, 2_000);
+    if (isRecord(result)) {
+      if (result.account === null) return "unauthorized";
+      if (isRecord(result.account)) {
+        switch (codexAuthKind(identityString(result.account.type))) {
+          case "api-key":
+            return "invalid_api_key";
+          case "subscription":
+            return refusal;
+          case "cloud-identity":
+            return "auth_required";
+        }
+      }
+    }
+  } catch {
+    // A failed account read does not tell us which credential was refused.
+  }
+  return "codex_account_unavailable";
+}
+
+function codexAccountGuidance(code: string): { message: string; retryable: boolean } | undefined {
+  switch (code) {
+    case "invalid_api_key":
+      return {
+        message:
+          "The provider rejected the API key. Enter another key in AI settings, then send the message again.",
+        retryable: false,
+      };
+    case "unauthorized":
+      return {
+        message: "This Codex sign-in is no longer valid. Sign in to Codex again.",
+        retryable: false,
+      };
+    case "authentication_required":
+      return {
+        message:
+          "Your plan may have ended or may not include Codex. Sign in with another account that has access.",
+        retryable: false,
+      };
+    case "auth_required":
+      return {
+        message:
+          "The provider rejected this computer’s cloud credentials. Renew them and try again.",
+        retryable: false,
+      };
+    case "codex_account_unavailable":
+      return {
+        message:
+          "Codex refused access. Check the account in AI settings, then send the message again.",
+        retryable: false,
+      };
+    case "insufficient_quota":
+      return {
+        message:
+          "The provider reported a billing problem. Add credits or use another account, then send the message again.",
+        retryable: false,
+      };
+    case "model_not_found":
+      return {
+        message:
+          "This model isn’t available to this account. Choose another model and send the message again.",
+        retryable: false,
+      };
+    case "api_error_429":
+      return { message: "Codex reached a rate limit. Try again in a moment.", retryable: true };
+    default:
+      if (codexRetryableErrors.has(code) || /^api_error_(?:408|5\d\d)$/u.test(code))
+        return {
+          message: "Codex couldn’t complete the request. Try again in a moment.",
+          retryable: true,
+        };
+      return undefined;
+  }
+}
+
+// The app-server can return a status inside a transport error or a named
+// refusal with no status. Both describe the same account decision.
+const codexReplies = new Map<string | number, string>([
+  [401, "unauthorized"],
+  ["unauthorized", "unauthorized"],
+  [402, "insufficient_quota"],
+  [408, "api_error_408"],
+]);
+
 export function codexErrorCode(error: OpensteerError): string {
   const codexError = error.details?.codexError;
-  const info =
-    typeof codexError === "object" && codexError !== null
-      ? (codexError as JsonObject).codexErrorInfo
-      : undefined;
+  const info = isRecord(codexError) ? codexError.codexErrorInfo : undefined;
   const variant = codexErrorVariant(info);
-  if (isCodexUsageLimitError(variant, info, error.message)) {
-    return harnessUsageLimitFailureCode;
+  const status = codexErrorHttpStatus(info);
+  if (status !== null && status >= 500 && status < 600) return `api_error_${status}`;
+  const reply = codexReplies.get(status ?? variant ?? "");
+  if (reply) return reply;
+  const type = providerErrorType(error.message);
+  const forbidden = status === 403 || (status === null && variant === "forbidden");
+  // Codex folds a plan that does not include Codex into the same variant as a usage limit.
+  if (forbidden || variant === "usageLimitExceeded" || type) {
+    if (accountAccessRefusal(error.message, type)) return "authentication_required";
+    if (forbidden) return "api_error_403";
   }
+  if (
+    status === null &&
+    variant &&
+    codexRetryableErrors.has(variant) &&
+    variant !== "rateLimitExceeded"
+  )
+    return variant;
+  if (
+    type === "insufficient_quota" ||
+    (status === null && /\binsufficient_quota\b/iu.test(error.message))
+  )
+    return "insufficient_quota";
+  if (status === 429 && type === "rate_limit_exceeded") return "api_error_429";
+  if (isCodexUsageLimitError(variant, info, error.message)) return harnessUsageLimitFailureCode;
+  if (status === 429) return "api_error_429";
+  if (
+    type === "model_not_found" ||
+    (status === null && /\bmodel_not_found\b/iu.test(error.message))
+  )
+    return "model_not_found";
   if (variant) return variant;
   if (
     error.message.includes(CHATGPT_USAGE_LIMIT_CODE) ||
@@ -8185,7 +8363,7 @@ const codexResumeActiveWriterPattern = /\balready\s+has\s+an\s+active\s+writer\b
 const codexBrokenResumePattern =
   /\bno\s+rollout\s+found\b|\brollout\b[^.\n]*\b(?:not\s+found|missing|corrupt(?:ed)?|invalid|unreadable|truncated|malformed|damaged)\b|\b(?:corrupt(?:ed)?|missing|invalid|unreadable|malformed|damaged)\s+rollout\b|\bfailed\s+to\s+(?:read|load|parse|open|deserialize)\b[^.\n]*\brollout\b|\b(?:thread|session|conversation)\s+(?:(?:id\s+)?\S+\s+)?(?:not\s+found|does\s+not\s+exist)\b|\bthread\s+not\s+found:|\binvalid_encrypted_content\b/iu;
 
-function isCodexResumeRpcError(
+function isCodexThreadRpcError(
   error: unknown,
   methods: readonly string[] = ["thread/resume"],
 ): error is OpensteerError {
@@ -8199,19 +8377,19 @@ function isCodexResumeRpcError(
 }
 
 export function isCodexResumeArchivedError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeArchivedPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeArchivedPattern.test(error.message);
 }
 
 export function isCodexResumeClosingError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeClosingPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeClosingPattern.test(error.message);
 }
 
 export function isCodexActiveWriterError(error: unknown): error is OpensteerError {
-  return isCodexResumeRpcError(error) && codexResumeActiveWriterPattern.test(error.message);
+  return isCodexThreadRpcError(error) && codexResumeActiveWriterPattern.test(error.message);
 }
 
 export function isBrokenCodexResumeRpcError(error: unknown): error is OpensteerError {
-  if (!isCodexResumeRpcError(error, ["thread/resume", "thread/unarchive"])) return false;
+  if (!isCodexThreadRpcError(error, ["thread/resume", "thread/unarchive"])) return false;
   if (
     codexResumeActiveWriterPattern.test(error.message) ||
     codexResumeArchivedPattern.test(error.message) ||

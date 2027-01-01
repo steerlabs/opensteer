@@ -42,6 +42,7 @@ import { OwnBrowserDoor } from "./own-browser-door.js";
 import { computerName } from "@opensteer/shared/computerName";
 import { SystemFolder } from "@opensteer/shared/systemFolder";
 import { includedDelivery, loadHomeAiPolicy } from "../agents/included-ai.js";
+import { homeAiCatalogView } from "../agents/home-ai-catalogs.js";
 import { CompanyAccounts } from "../company/company-accounts.js";
 import { runnerRefused } from "../company/company-limits.js";
 import { CompanyPlugins } from "../company/company-plugins.js";
@@ -1159,6 +1160,15 @@ export async function createHostRuntime(
         : undefined,
     );
     const { policyFor } = aiPolicy;
+    /** The Account's last word (`HostLeaseResponse.aiPlansOff`), for a Cloud Computer. */
+    let aiPlansOff: readonly string[] = [];
+    store.harnessCatalogView = homeAiCatalogView({
+      store,
+      main: personalConfig.environmentId,
+      policyFor,
+      pending: aiPolicy.pending,
+      aiPlansOff: () => aiPlansOff,
+    });
     const harnessCatalogs = createStartupReadyCatalogStore(store, {
       filter: aiPolicy.filter,
       onTransientErrorSuppressed: (harnessInstanceId) => {
@@ -3617,7 +3627,10 @@ export async function createHostRuntime(
           runnerAuthenticator.ensureConfiguredBrowserEnrollment({ ownerId, token: browserToken }),
         onError: reportMutationFailure,
       });
-      ownBrowserDoor.wake();
+      // Enrollment waits for Resume. Start the browser's wait then, too.
+      void afterRestore(async () => {
+        ownBrowserDoor?.wake();
+      });
     }
     /** Who owns a module stream once the registry has stopped tracking it. */
     const auxiliaryModuleOwners: {
@@ -3643,8 +3656,6 @@ export async function createHostRuntime(
       void naming?.reconcile().catch(reportThreadNamingError);
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
-    /** The Account's last word (`HostLeaseResponse.aiPlansOff`), for a Cloud Computer. */
-    let aiPlansOff: readonly string[] = [];
     const runnerChanged = (readinessOnly = false) =>
       resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
@@ -3865,7 +3876,8 @@ export async function createHostRuntime(
           }
           if (event.type === "run.failed") {
             const { code, message } = event.data;
-            const authReason = classifyHomeAuthFailure(code, message);
+            const authReason =
+              code === "invalid_api_key" ? "refused-key" : classifyHomeAuthFailure(code, message);
             if (authReason)
               void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
                 reportMutationFailure,
@@ -4338,7 +4350,7 @@ export async function createHostRuntime(
                     }
                     const [allHarnesses, storedCatalogs] = await Promise.all([
                       store.listHarnessInstances({ environmentIds: [environmentId] }),
-                      store.listHarnessCatalogs([environmentId]),
+                      store.listHarnessCatalogs([environmentId], undefined, { recorded: true }),
                     ]);
                     if (!current()) return;
                     // Stop applies to the computer. Keep the last provider
@@ -4735,7 +4747,7 @@ export async function createHostRuntime(
     deviceAskReconciler.watch();
     const openHomeAuthAsk = async (
       runId: RunId,
-      authReason: "signed-out",
+      authReason: "signed-out" | "refused-key",
       about: {
         /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
         readonly account?: HarnessInstanceId;
@@ -4768,6 +4780,8 @@ export async function createHostRuntime(
         if (!about.account) await refuseProvidedAccount(database, run.harnessInstanceId, run.id);
         return true;
       }
+      // A personal key is replaced in settings. A sign-in cannot renew it.
+      if (authReason === "refused-key") return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4804,7 +4818,7 @@ export async function createHostRuntime(
         ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out" && !about.account) {
+      if (!about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
@@ -5556,6 +5570,7 @@ export async function createHostRuntime(
     // neither side can miss one.
     const administrationServices: Required<AdministrationDependencies> = {
       authenticator,
+      includedAccount: aiPolicy.includedAccount,
       store,
       commands,
       browser,
@@ -5868,6 +5883,15 @@ export async function createHostRuntime(
         longRequestHold(caller.claims.runId),
     };
     const transcriptFileServices = createTranscriptFileServices({
+      homeReady: (runnerId) => {
+        const runner = runners.identityForRunner(runnerId);
+        if (
+          runner?.runnerKind !== "main" ||
+          !runner.capabilities.includes(agentHomeFilesCapability)
+        )
+          return undefined;
+        return runners.isAgentHomeReady(runnerId);
+      },
       wake: async (runnerId, signal, reply) => {
         const here = () =>
           reply ? runners.isAgentHomeReady(runnerId) : runners.isRunnerConnected(runnerId);
@@ -6128,9 +6152,11 @@ export async function createHostRuntime(
       database: store.database,
       requests: store.requests,
       interfaces: (owner) => ui.get(owner),
+      catalogs: store.harnessCatalogView,
       pluginLinks: (owner, pluginId) => pluginTools.accountLinks(owner, pluginId),
       pluginWebhooks: (owner, pluginId) => pluginTools.webhookStatuses(owner, pluginId),
       chromeConnected: (owner, id) => browserSources.connected(owner, id),
+      signInSource: browserSources.proposedSignInSource.bind(browserSources),
       onObservationError: reportMutationFailure,
       // Where an automation's script would run on this Home's own computer (T4).
       homeKind: personalHomeKind(config),
@@ -6835,7 +6861,7 @@ export async function createHostRuntime(
           ...(config.managedHome?.personalLinux ? { beforeAiLease: aiPolicy.beforeLease } : {}),
           onIncludedAi: (lease) => {
             const { changed, refresh } = aiPolicy.receive(lease);
-            if (changed) announceResources("environment", "harness-catalog");
+            if (changed) announceResources("environment", "harness", "harness-catalog");
             if (refresh.length && catalogConvergence) {
               for (const id of refresh) catalogConvergence.owe(id);
               void catalogConvergence

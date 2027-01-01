@@ -7,11 +7,16 @@
   box-shadow: var(--edge-plate), var(--lift-dialog);
 }
 
-@media (min-width: 901px) {
+@media (width > 900px) {
   /* Room for an AI account's line: its engine, who it is and what is left of it. */
   .dialog--large:has(> .dialog__body > .settings-layout) {
+    /* A standing notice is at the window's foot: Settings ends above it, and moves up from the
+       middle only as far as that takes. */
+    --settings-foot: max(var(--space-32), var(--standing-pop-up-foot, 0px) + var(--space-8));
+    --settings-height: min(740px, 100dvh - var(--space-32) - var(--settings-foot));
     width: min(1080px, calc(100vw - var(--space-64)));
-    height: min(740px, calc(100dvh - var(--space-64)));
+    height: var(--settings-height);
+    margin-bottom: max(0px, 2 * var(--settings-foot) - (100dvh - var(--settings-height)));
   }
 
   .dialog--large:has(> .dialog__body > .settings-layout) > .dialog__header {
@@ -884,11 +889,15 @@
 
   /* Keep the first control clear at the top and let this space scroll away with the page. */
   .settings-layout .settings-content {
+    padding-top: var(--notice-room);
     scroll-padding-top: var(--notice-room);
   }
 
-  .settings-layout .settings-content__inner {
-    padding-top: calc(var(--settings-top) + var(--notice-room));
+  /* A short pane has no spare scroll distance to bring a covered control back into view. */
+  body:has(.pop-ups[data-compact="head"]) .settings-layout .settings-content {
+    margin-top: var(--notice-room);
+    padding-top: 0;
+    scroll-padding-top: 0;
   }
 
   .settings-content__inner {
@@ -2478,6 +2487,22 @@ a.connected-agents__row:focus-visible {
 }
 .interface-notice .shell-operation__actions {
   margin-top: var(--space-4);
+}
+
+.form-actions.agent-consent__actions {
+  flex-wrap: wrap;
+}
+.agent-consent__buttons {
+  display: flex;
+  gap: inherit;
+}
+.agent-consent__retry {
+  text-align: end;
+}
+/* Moving Allow restarts its review. Reserve the same lines while the live region is empty. */
+.agent-consent__retry:empty::before {
+  content: attr(data-hint);
+  visibility: hidden;
 }
 
 .agent-consent__details {

@@ -352,7 +352,29 @@ export class ThreadTranscriptStore {
   #readCount = 0;
   #lostReads = 0;
 
-  getSnapshot = () => this.#state;
+  // During catch-up only, keep writing to the private copies made by earlier commits. A
+  // snapshot handed to a reader must stay unchanged, even if the reader looked mid-replay.
+  #catchUpRows:
+    | {
+        items: Map<string, TranscriptItem> | undefined;
+        ids: string[] | undefined;
+        historyIds: string[] | undefined;
+      }
+    | undefined;
+
+  getSnapshot = () => {
+    this.#catchUpRows = undefined;
+    return this.#state;
+  };
+
+  // Routing and checkpoint checks need only these flags, without taking a snapshot per frame.
+  get generation() {
+    return this.#state.generation;
+  }
+
+  get synchronized() {
+    return this.#state.synchronized;
+  }
 
   subscribe = (listener: Listener) => {
     this.#listeners.add(listener);
@@ -433,9 +455,18 @@ export class ThreadTranscriptStore {
           BigInt(frame.throughSequence) <= BigInt(frame.fromSequence)
         )
           return false;
-        let items: Map<string, TranscriptItem> | undefined;
-        let ids: string[] | undefined;
-        let historyIds: string[] | undefined;
+        // Reject the whole commit before making any changes to a private copy.
+        if (
+          state.snapshot &&
+          frame.changes.some(
+            (change) => change.entityKind === "thread" && change.operation === "remove",
+          )
+        )
+          return false;
+        const rows = quiet ? this.#catchUpRows : undefined;
+        let items = rows?.items;
+        let ids = rows?.ids;
+        let historyIds = rows?.historyIds;
         let sweep = false;
         let activeIds: Set<string> | undefined;
         let liveItems: Map<string, TranscriptItem> | undefined;
@@ -447,8 +478,7 @@ export class ThreadTranscriptStore {
         for (const change of frame.changes) {
           switch (change.entityKind) {
             case "thread": {
-              if (!snapshot) break;
-              if (change.operation === "remove") return false;
+              if (!snapshot || change.operation === "remove") break;
               const next = reconcileTaskWorkRow(
                 snapshot.thread,
                 threadSequence,
@@ -629,6 +659,7 @@ export class ThreadTranscriptStore {
           },
           quiet,
         );
+        if (quiet) this.#catchUpRows = { items, ids, historyIds };
         return true;
       }
     }
@@ -1157,6 +1188,7 @@ export class ThreadTranscriptStore {
   }
 
   #set(state: TranscriptState, quiet = false) {
+    this.#catchUpRows = undefined;
     this.#state = state;
     if (quiet) return;
     this.#published = state;

@@ -1,5 +1,6 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
+  attachmentDiskFullMessage,
   attachmentReservationExpiry,
   isAttachmentReservationStale,
   mutationIdempotencyKey,
@@ -233,11 +234,16 @@ class AnswerFileTray {
         const failure = classifyClientFailure(error);
         this.#patch(key, {
           error:
-            failureWords(error, attachWords, "This file did not finish uploading.") ??
-            "This file did not finish uploading.",
+            failure.reason === "disk-full"
+              ? attachmentDiskFullMessage
+              : (failureWords(error, attachWords, "This file did not finish uploading.") ??
+                "This file did not finish uploading."),
           part: null,
           // Only a refusal of this very file stops it; anything else may go next time.
-          retryable: failure.kind !== "rejection" || failure.code === "not_found",
+          retryable:
+            failure.kind !== "rejection" ||
+            failure.reason === "disk-full" ||
+            failure.code === "not_found",
           status: "failed",
         });
       } finally {

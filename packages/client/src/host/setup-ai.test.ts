@@ -173,6 +173,32 @@ describe("setup-ai", () => {
     ]);
   });
 
+  it("offers sign-in again when the account still lists models but was refused during a task", () => {
+    const expired = placement({
+      availability: "runtime-check",
+      available: true,
+      observedConnections: [],
+      reportedSignedOut: true,
+    });
+    const { rows } = setupAiRows([expired], [environment()]);
+    expect(rows).toMatchObject([
+      {
+        kind: "plan",
+        action: { kind: "sign-in", methodId: "codex-subscription", placement: expired },
+      },
+    ]);
+
+    const working = placement({
+      availability: "configured",
+      available: true,
+      harnessInstanceId: "h_2",
+      observedConnections: [],
+    });
+    expect(setupAiRows([expired, working], [environment()]).rows).toMatchObject([
+      { kind: "ready", placement: working },
+    ]);
+  });
+
   it("names the accounts only where two share a plan", () => {
     const here = [environment()];
     const signedIn = (harnessInstanceId: string, accountName: string) =>

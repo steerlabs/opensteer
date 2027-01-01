@@ -74,15 +74,9 @@ export interface CodexThreadCloseWatcher {
 export interface CodexThreadOwner {
   /** A notification or server request on a conversation this owner claimed. Never throws. */
   receive(message: CodexMethodMessage): void;
-  /**
-   * The process is gone or retired: nothing it owed will arrive. `interrupted`
-   * when a stop ended it; `engineRetired` when another session's stop forced
-   * this shared server to retire, cutting this owner's Run short.
-   */
-  serverFailed(
-    error: OpensteerError,
-    options?: { readonly interrupted?: boolean; readonly engineRetired?: boolean },
-  ): void;
+  /** The process failed, so nothing it owed will arrive. */
+  serverFailed(error: OpensteerError): void;
+  stop(): Promise<void>;
   /**
    * Codex did not answer a request about one of this owner's conversations in
    * time. Whether it acted on it is unknown, so the owner cannot go on.
@@ -135,6 +129,11 @@ export class CodexAppServer {
   readonly #after: { readonly message: CodexMethodMessage; readonly owner: CodexThreadOwner }[] =
     [];
   readonly #attached = new Set<CodexThreadOwner>();
+  /** Owners that need process exit as a fallback for missing close evidence. */
+  readonly #waitingForExit = new Set<CodexThreadOwner>();
+  readonly #ending = new Deferred<void>();
+  readonly #draining = new AbortController();
+  readonly draining: AbortSignal = this.#draining.signal;
   /** Its stderr tail outlives a session, so what a session held is redacted for the process's life. */
   readonly #redactions = new Set<string>();
   /** Active `thread/unsubscribe` calls still awaiting `thread/closed`, keyed by threadId. */
@@ -145,6 +144,8 @@ export class CodexAppServer {
   readonly #discovering = new Map<string, Promise<void>>();
   readonly #held = new Map<string, HeldFrames>();
   readonly #rpcLogOwners = new Map<string, CodexThreadOwner>();
+  /** A timeout belongs to whoever sent the request, even after that thread resumes. */
+  readonly #requestOwners = new WeakMap<object, CodexThreadOwner>();
   readonly #lifetime: AbortController;
   readonly #log: HarnessLog | undefined;
   readonly #onEnded: CodexAppServerOptions["onEnded"];
@@ -197,12 +198,14 @@ export class CodexAppServer {
       onRequestTimeout: (method, params, error) => {
         if (!server) return;
         const threadId = isRecord(params) ? optionalString(params.threadId) : undefined;
-        const owner = threadId ? server.#owners.get(threadId) : undefined;
+        const owner = isRecord(params) ? server.#requestOwners.get(params) : undefined;
+        if (threadId && owner && !server.owns(threadId, owner)) return;
         // Once a stop is under way or the conversation already closed, an
         // unanswered turn/interrupt decides nothing: the unload's own evidence decides.
         if (method === "turn/interrupt" && (!owner || owner.stopping)) return;
-        // A process that keeps no time takes no new session; the one waiting ends.
-        server.recycle();
+        // Refuse new work, without invalidating the other owners' conversations.
+        server.#draining.abort();
+        server.#closeIfDrained();
         owner?.requestTimedOut(error);
       },
       redactions: () => (server ? [...server.#redactions] : []),
@@ -243,7 +246,12 @@ export class CodexAppServer {
     return this.#version;
   }
 
-  /** Whether a new session may attach. */
+  /** A draining process still serves existing conversations, but takes no new work. */
+  get accepting(): boolean {
+    return !this.draining.aborted && this.usable;
+  }
+
+  /** Whether an existing session can continue. */
   get usable(): boolean {
     return !this.#ended && !this.#recycled && !this.#failure && !this.client.failed;
   }
@@ -280,7 +288,7 @@ export class CodexAppServer {
    * capabilities, kept out of the process's stderr diagnostics.
    */
   attach(owner: CodexThreadOwner, redactions: readonly string[]): void {
-    if (!this.usable) {
+    if (!this.accepting) {
       throw (
         this.#failure ??
         new OpensteerError({
@@ -320,11 +328,16 @@ export class CodexAppServer {
   /** Ends a session's hold: its conversations no longer route to it. */
   detach(owner: CodexThreadOwner): void {
     if (!this.#attached.delete(owner)) return;
+    this.#waitingForExit.delete(owner);
     for (const [threadId, current] of this.#owners) {
       if (current === owner) this.#owners.delete(threadId);
     }
     for (const [key, current] of this.#rpcLogOwners) {
       if (current === owner) this.#rpcLogOwners.delete(key);
+    }
+    if (this.draining.aborted) {
+      this.#closeIfDrained();
+      return;
     }
     if (this.#attached.size > 0 || this.#ended) return;
     if (this.dedicated || this.#recycled) {
@@ -452,10 +465,9 @@ export class CodexAppServer {
       try {
         result = await this.client.request("thread/unsubscribe", { threadId }, timeoutMs);
       } catch {
-        if (!existing && this.#unloadWaiters.get(threadId) === closed) {
-          this.#unloadWaiters.delete(threadId);
-        }
-        return false;
+        // A late thread/closed still counts. A retry's notSubscribed alone
+        // cannot prove an earlier, unanswered unsubscribe finished.
+        return !this.owns(threadId, owner);
       }
       const status = isRecord(result) ? optionalString(result.status) : undefined;
       if (status === "notLoaded" || (status === "notSubscribed" && !existing)) {
@@ -487,19 +499,37 @@ export class CodexAppServer {
     if (this.#attached.size === 0) void this.close();
   }
 
-  /**
-   * Ends the process now and every session on it: something one of them ran
-   * could not be proven stopped any other way.
-   */
-  async retire(
-    error: OpensteerError,
-    options?: {
-      readonly othersInterrupted?: boolean;
-      readonly initiator?: CodexThreadOwner;
-    },
-  ): Promise<void> {
-    this.#fail(error, options);
+  /** Adapter shutdown must also stop siblings an opening session may be waiting on. */
+  stopSessions(): void {
+    for (const owner of this.#attached) void owner.stop();
+  }
+
+  /** Never close under another owner, including one still opening its conversation. */
+  drain(owner: CodexThreadOwner): void {
+    if (!this.#attached.has(owner)) return;
+    this.#waitingForExit.add(owner);
+    this.#draining.abort();
+    this.#closeIfDrained();
+  }
+
+  #closeIfDrained(): void {
+    if (this.#attached.size === this.#waitingForExit.size) void this.close();
+  }
+
+  async waitForExit(): Promise<void> {
+    await this.#ending.promise;
     await this.close();
+  }
+
+  /** A late close for every outstanding conversation also proves this stop. */
+  async finishUnload(owner: CodexThreadOwner): Promise<void> {
+    this.drain(owner);
+    const pending = this.threadsOf(owner).map((id) => this.#unloadWaiters.get(id));
+    if (pending.every((waiter) => waiter !== undefined)) {
+      await Promise.all(pending.map((waiter) => waiter.promise));
+      if (!this.#ended && this.threadsOf(owner).length === 0) return;
+    }
+    await this.waitForExit();
   }
 
   close(): Promise<void> {
@@ -512,11 +542,13 @@ export class CodexAppServer {
     clearTimeout(this.#idleTimer);
     this.#lifetime.abort(new Error("Codex app-server closed"));
     await this.client.close(this.#failure ? 0 : undefined);
+    this.#onEnded?.(this);
   }
 
   #end(): void {
     if (this.#ended) return;
     this.#ended = true;
+    this.#ending.resolve();
     for (const waiter of this.#unloadWaiters.values()) waiter.resolve();
     this.#unloadWaiters.clear();
     for (const listeners of this.#closeListeners.values()) {
@@ -526,13 +558,13 @@ export class CodexAppServer {
     for (const held of this.#held.values()) clearTimeout(held.expiry);
     this.#held.clear();
     this.#heldBytes = 0;
-    this.#onEnded?.(this);
   }
 
   #resolveThreadClosed(threadId: string): void {
     const waiter = this.#unloadWaiters.get(threadId);
     if (waiter) {
       this.#unloadWaiters.delete(threadId);
+      this.#owners.delete(threadId);
       waiter.resolve();
     }
     const listeners = this.#closeListeners.get(threadId);
@@ -542,13 +574,7 @@ export class CodexAppServer {
     }
   }
 
-  #fail(
-    error: OpensteerError,
-    options?: {
-      readonly othersInterrupted?: boolean;
-      readonly initiator?: CodexThreadOwner;
-    },
-  ): void {
+  #fail(error: OpensteerError): void {
     if (this.#failure) return;
     this.#failure = error;
     this.#log?.("warn", "codex.app-server.failed", {
@@ -557,16 +583,9 @@ export class CodexAppServer {
     });
     const owners = [...this.#attached];
     this.#end();
-    const interrupted = options?.othersInterrupted === true;
     for (const owner of owners) {
       try {
-        const engineRetired = interrupted && owner !== options?.initiator;
-        owner.serverFailed(
-          error,
-          interrupted
-            ? { interrupted: true, ...(engineRetired ? { engineRetired: true } : {}) }
-            : undefined,
-        );
+        owner.serverFailed(error);
       } catch {
         // One session's teardown cannot keep the others from hearing.
       }
@@ -614,6 +633,7 @@ export class CodexAppServer {
     const threadId = messageThreadId(message.method, params);
     if (message.method === "thread/closed" && threadId) {
       this.#resolveThreadClosed(threadId);
+      return;
     }
     if (!threadId) {
       if (message.method === "account/rateLimits/updated" && params) {
@@ -757,7 +777,10 @@ export class CodexAppServer {
     const params = isRecord(frame.data) ? frame.data : undefined;
     const threadId = messageThreadId(frame.event, params);
     if (frame.direction === "out") {
-      let owner = threadId ? this.#owners.get(threadId) : undefined;
+      // A fork names its source, which may be a different, healthy session.
+      let owner =
+        threadId && frame.event !== "thread/fork" ? this.#owners.get(threadId) : undefined;
+      if (owner && params) this.#requestOwners.set(params, owner);
       if (!owner && this.#attached.size === 1) {
         owner = this.#attached.values().next().value;
       }

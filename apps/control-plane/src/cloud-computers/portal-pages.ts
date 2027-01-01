@@ -10,6 +10,8 @@ import {
   cloudComputerStepLabel,
   cloudComputerSuspendWarning,
   cloudWords,
+  sharedFolderPowerWarning,
+  sharedFolderWarning,
   CloudComputerReasonCodeSchema,
   type CloudComputerCopyId,
   type CloudComputerDeletion,
@@ -220,6 +222,9 @@ export function cloudComputerLandingBody(input: {
         : {}),
     });
   const { computer } = state;
+  // previewOf excludes older gifts. A customer can also have bought during the preview.
+  const guest = computer.given === true && input.preview != null;
+  const hideAppGuide = guest || (personal && computer.given);
   if (computer.status === "preparing")
     return cloudComputerSetupBody({ account, computer, refusal: input.refusal });
   const deleting =
@@ -229,6 +234,11 @@ export function cloudComputerLandingBody(input: {
     personal && computer.status === "ready"
       ? personalLinuxStatus(computer.workspace, !computer.silent)
       : null;
+  const folderWarning =
+    computer.status === "ready" ? sharedFolderWarning(computer.workspace?.sharedFolder) : null;
+  const folder = folderWarning
+    ? row({ icon: "server", title: "Shared folder", detail: folderWarning, tone: "warn" })
+    : "";
   const silent = computer.status === "ready" && computer.silent === true;
   const trafficNotice =
     linux && computer.status === "ready" ? computer.workspace?.trafficNotice : undefined;
@@ -323,9 +333,11 @@ export function cloudComputerLandingBody(input: {
             tone: "warn",
           });
   const ready =
-    computer.status === "ready" && !personal
-      ? `<p class="notice">${icon("check")}<span>${escapeHtml(cloudWords("cloud.ready.title"))}. ${escapeHtml(cloudWords("cloud.web.useIt"))}</span></p>`
-      : "";
+    guest && computer.status === "ready"
+      ? note(cloudWords("cloud.web.guest"))
+      : computer.status === "ready" && !personal
+        ? `<p class="notice">${icon("check")}<span>${escapeHtml(cloudWords("cloud.ready.title"))}. ${escapeHtml(cloudWords("cloud.web.useIt"))}</span></p>`
+        : "";
   const hidden = `<input type="hidden" name="id" value="${escapeHtml(computer.id)}">`;
   const power = deleting
     ? ""
@@ -349,9 +361,9 @@ export function cloudComputerLandingBody(input: {
   return page({
     account,
     ...lead,
-    content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${status}${address}${egress}${details(computer)}</ul>
+    content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${folder}${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
-    ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal, computer.given)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux" })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
+    ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal, hideAppGuide)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux", guest })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     ${
       computer.given
         ? note(
@@ -544,13 +556,14 @@ function linuxWorkspace(
   id: string,
   workspace: LinuxWorkspace,
   personal = false,
-  given = false,
+  hideAppGuide = false,
 ): string {
   const { state, revision, activeWorkers, alwaysOn } = workspace;
+  const risk = sharedFolderPowerWarning(workspace);
   const power = personal ? personalComputerPower(workspace) : null;
   const resting = workspace.trafficToday?.rest;
   const sleeping = !resting && state === "stopped" && workspace.autoWake;
-  const failed = state === "failed";
+  const failed = state === "failed" && !power?.pending;
   const setup = state === "available";
   const pending = state === "starting" || state === "stopping";
   const title = sleeping ? "Linux is sleeping" : linuxTitles[state];
@@ -559,7 +572,8 @@ function linuxWorkspace(
     : failed
       ? "We couldn’t confirm the state of Linux. It may still be running."
       : sleeping
-        ? "Tasks and automations can wake Linux, which can cost money. Keep it stopped to prevent automatic wakeups until you start it again."
+        ? "Tasks and automations can wake Linux, which can cost money." +
+          (risk ? "" : " Keep it stopped to prevent automatic wakeups until you start it again.")
         : pending
           ? "Check the status again in a moment."
           : (linuxIdleBlockerDetail(workspace) ?? "Opensteer stays online when Linux stops.");
@@ -588,7 +602,8 @@ function linuxWorkspace(
       : "";
   let stop = "";
   if (state === "running" || failed || sleeping) {
-    const warning = activeWorkers ? note(cloudWords("cloud.linux.stopWorkers")) : "";
+    const warning =
+      note(risk ?? null) + (activeWorkers ? note(cloudWords("cloud.linux.stopWorkers")) : "");
     if (power) {
       stop = `<details class="confirm"><summary class="btn btn--block">${escapeHtml(power.stop)}</summary>
         <p class="lead"><strong>${escapeHtml(power.question)}</strong> ${escapeHtml(power.warning)}</p>
@@ -625,7 +640,7 @@ function linuxWorkspace(
     ${personal ? note(linuxIdleBlockerDetail(workspace, true) ?? null) : `<ul class="panel">${status}</ul>`}
     ${connect}${start}${stop}
     <a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>
-    ${personal && given ? "" : `<p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>`}
+    ${hideAppGuide ? "" : `<p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>`}
   </section>`;
 }
 

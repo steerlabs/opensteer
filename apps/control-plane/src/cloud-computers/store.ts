@@ -18,6 +18,7 @@ import {
   endHomeReleaseHold,
   holdHomeRelease,
   homeReleaseHeld,
+  homeReleaseOffers,
   ownBrowserStanding,
   listHomeReleases,
   longTrialWait,
@@ -223,6 +224,10 @@ export interface StoreOptions {
    * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
    */
   readonly deletesLapsed?: boolean;
+}
+
+function updateTarget(home: Pick<Computer, "id" | "ownBrowser">) {
+  return { ownBrowser: home.ownBrowser, updateFor: home.id };
 }
 
 export function releaseFeedTag(feed: CloudComputerReleaseFeedResponse) {
@@ -3246,19 +3251,30 @@ export class CloudComputerStore {
     return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : null;
   }
 
-  /** For the operator: the releases this Account looked at, and the one every computer is given. */
+  /** Show both the common offer and any staged offer, including a fallback to the common pin. */
   async operatorHomeReleases() {
-    const given = await findHomeRelease(this.#db, this.#options.config);
     const { config } = this.#options;
+    const offers = await homeReleaseOffers(this.#db, config);
     const ownBrowser =
-      (await ownBrowserStanding(this.#db, config)) ??
+      (await ownBrowserStanding(this.#db, config, offers)) ??
       (config.preview && !config.ownBrowser
         ? "Cloud Computers given now have no browser: OWN_BROWSER is off."
         : undefined);
-    return {
-      given: given?.version ?? null,
+    const result = {
+      given: offers.given?.version ?? null,
       ...(ownBrowser ? { ownBrowser } : {}),
       releases: await listHomeReleases(this.#db),
+    };
+    const first = config.firstRelease;
+    if (!first) return result;
+    return {
+      ...result,
+      configured: config.release.version,
+      first: {
+        computerIds: first.computerIds,
+        configured: first.release.version,
+        given: offers.first?.version ?? null,
+      },
     };
   }
 
@@ -3269,7 +3285,9 @@ export class CloudComputerStore {
   }
 
   async endHomeReleaseHold(version: string) {
-    await endHomeReleaseHold(this.#db, version, this.#options.config.release, this.#now());
+    const { release, firstRelease } = this.#options.config;
+    const configured = firstRelease?.release.version === version ? firstRelease.release : release;
+    await endHomeReleaseHold(this.#db, version, configured, this.#now());
     return this.operatorHomeReleases();
   }
 
@@ -3290,6 +3308,11 @@ export class CloudComputerStore {
   >();
   async releaseFeedUnchanged(id: CloudComputerId, authorization: string | undefined, tag: string) {
     const row = await this.#requireBootedHome(this.#db, id, authorization, "read");
+    // A listed Home never reads or populates the common one-second cache.
+    if (this.#options.config.firstRelease?.computerIds.includes(id)) {
+      const release = await findHomeRelease(this.#db, this.#options.config, updateTarget(row));
+      return !!release && releaseFeedTag(this.#homeFeed(row, release)) === tag;
+    }
     const now = this.#now().getTime();
     // Homes that run their own browser can be given another release than the rest.
     let check = this.#feedChecks.get(row.ownBrowser);
@@ -3310,7 +3333,10 @@ export class CloudComputerStore {
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      return this.#homeFeed(row, await currentHomeRelease(tx, this.#options.config, row));
+      return this.#homeFeed(
+        row,
+        await currentHomeRelease(tx, this.#options.config, updateTarget(row)),
+      );
     });
   }
 
@@ -3394,7 +3420,7 @@ export class CloudComputerStore {
   /** What the operator hears of a Home that cannot try its release for a day. It never counts as a failure. */
   async #waitingUpdate(
     tx: TransactionDb,
-    home: Pick<Computer, "ownBrowser">,
+    home: Pick<Computer, "id" | "ownBrowser">,
     report: {
       readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
       readonly trialWait: HomeTrialWait;
@@ -3403,7 +3429,10 @@ export class CloudComputerStore {
   ) {
     const { at, toVersion: version } = report.lastUpdate;
     // A wait for one that is no longer given out is over.
-    if (!version || (await findHomeRelease(tx, this.#options.config, home))?.version !== version)
+    if (
+      !version ||
+      (await findHomeRelease(tx, this.#options.config, updateTarget(home)))?.version !== version
+    )
       return;
     const message = longTrialWait(version, at, report.trialWait, now);
     return message ? { held: false, version, message } : undefined;
@@ -3425,20 +3454,15 @@ export class CloudComputerStore {
     // The update into the release that taught Homes to say why is still reported without it.
     const { lastUpdate: update, updateFailure: failure = "unconfirmed" } = report;
     const holders = config.releaseHolders && new Set<string>(config.releaseHolders);
-    if (
-      !config.restoreRead ||
-      (!holders && failure === "local") ||
-      !update.fromVersion ||
-      !update.toVersion
-    )
-      return;
+    if ((!holders && failure === "local") || !update.fromVersion || !update.toVersion) return;
     const { fromVersion: from, toVersion: version } = update;
+    if (!config.restoreRead && config.firstRelease?.release.version !== version) return;
     const at = Date.parse(update.at);
     if (
       !Number.isFinite(at) ||
       at > now.getTime() ||
       newerVersion(from, version) ||
-      (await findHomeRelease(tx, config, home))?.version !== version
+      (await findHomeRelease(tx, config, updateTarget(home)))?.version !== version
     )
       return;
     // A Home only updates to its own number when the build behind it is another one. Which build
@@ -3494,7 +3518,7 @@ export class CloudComputerStore {
     const next = await findHomeRelease(tx, config);
     const message = [
       why,
-      version === config.release.version
+      version === config.release.version || version === config.firstRelease?.release.version
         ? "This release, the one named in the settings, is held."
         : "This release is held.",
       next
@@ -4276,7 +4300,7 @@ export class CloudComputerStore {
     return { subject: row.accountId, generation: row.generation, personalLinux: row.personalLinux };
   }
 
-  /** Only a positive power observation, never keys, addresses, workers or a wake. */
+  /** Only positive power and traffic observations, never keys, addresses, workers or a wake. */
   async workspacePower(
     id: CloudComputerId,
     authorization: string | undefined,
@@ -4284,9 +4308,17 @@ export class CloudComputerStore {
   ) {
     await this.#db.transaction().execute((tx) => this.#workspaceHome(tx, id, authorization, input));
     const workspace = (await this.#options.workspaces?.views([id]))?.get(id);
-    return workspace?.state === "running" || workspace?.state === "starting"
-      ? workspace.state
-      : undefined;
+    const traffic = LinuxWorkspaceSchema.shape.trafficToday.parse(workspace?.trafficToday);
+    return {
+      power:
+        workspace?.state === "running" || workspace?.state === "starting"
+          ? workspace.state
+          : undefined,
+      trafficRestUntil:
+        traffic?.rest && Date.parse(traffic.until) > this.#now().getTime()
+          ? traffic.until
+          : undefined,
+    };
   }
 
   async wakeWorkspace(

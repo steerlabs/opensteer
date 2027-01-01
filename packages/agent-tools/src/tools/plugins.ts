@@ -124,7 +124,9 @@ export const plugin_call = defineAgentTool({
       "Identifies a repeated call or access request.",
     ),
     reason: directInput.reason.describe("Shown to the person if access is requested."),
-    calls: z.union([call, z.array(call).min(1).max(100)]),
+    calls: z.union([call, z.array(call).min(1).max(100)], {
+      error: "Pass {path,input} or an array of 1–100 such objects.",
+    }),
   }),
   output: directExecutionOutput,
 });

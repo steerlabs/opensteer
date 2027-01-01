@@ -1,6 +1,7 @@
 import { accessView } from "../../access/access-view.js";
 import {
   commandInputSchemas,
+  compactCommandInput,
   commandInputSources,
   commandListed,
   directSendRefusal,
@@ -79,7 +80,9 @@ import {
   type AgentCommandDoor,
   type AgentCommandOutcome,
   type CommandAuthority,
+  type ObserveCommandEffect,
 } from "../../commands/dispatch.js";
+import { uncertainCommandFailure } from "../agent-tool-failure.js";
 import type { CommandRegistry } from "../../commands/registry.js";
 import {
   proposerLineageKey,
@@ -264,12 +267,14 @@ export class CommandTools {
         holder.scope === "selected",
       );
       const sources = commandInputSources(found.type, schemas, holder, caller.kind);
+      // Compact each variant on its own so the required fields stay with their command kind.
+      const inputs = schemas.map(compactCommandInput);
       return {
         type: found.type,
         title: found.title,
         answer: found.answer,
         ...(Object.keys(sources).length ? { sources } : {}),
-        input: (schemas.length === 1 ? schemas[0]! : { anyOf: schemas }) as Record<string, unknown>,
+        input: inputs.length === 1 ? inputs[0]! : { anyOf: inputs },
       };
     }
     const held = this.#held(caller, holder);
@@ -329,6 +334,7 @@ export class CommandTools {
     caller: AgentCaller,
     command: HostApiCommand,
     act: (authority: CommandAuthority) => Promise<T>,
+    observeEffect?: ObserveCommandEffect,
   ): Promise<T> {
     let ran: { readonly value: T } | undefined;
     const registry = {
@@ -357,8 +363,13 @@ export class CommandTools {
         : this.#door(caller, taskOrigin(caller), undefined, registry);
     let outcome: AgentCommandOutcome;
     try {
-      outcome = await dispatchCommand(caller, command, door);
+      outcome = await dispatchCommand(caller, command, {
+        ...door,
+        ...(observeEffect ? { observeEffect } : {}),
+      });
     } catch (error) {
+      const uncertain = uncertainCommandFailure(error);
+      if (uncertain) throw uncertain;
       // A chat's message whose chat was paused meanwhile waits for it, as it always has: the one
       // standing read says whether the chat is paused or has ended.
       if (

@@ -4919,23 +4919,29 @@ export class BrowserService {
       reopened = answer?.reopened === true;
       woken = answer?.reloaded === true;
     }
-    const { backend } = await this.#admitAgentBackend(
-      { ...agent, sessionId: session.id },
-      undefined,
-      true,
-    );
-    const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
-    await this.pageTabs.admitted!(fresh, session.id);
-    await this.admitAgentBrowser(agent, "read-write", [session]);
-    await this.#recordAgentTabPlace(agent, session, row.id);
-    this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
-    return {
-      tabId: row.id,
-      sessionId: session.id,
-      backend,
-      reloaded: !live || woken || reopened,
-      ...(reopened ? { reopened: true } : {}),
-    };
+    try {
+      const { backend } = await this.#admitAgentBackend(
+        { ...agent, sessionId: session.id },
+        undefined,
+        true,
+      );
+      const fresh = await this.#requireWorkspaceGeneration(agent.ownerId, row);
+      await this.pageTabs.admitted!(fresh, session.id);
+      await this.admitAgentBrowser(agent, "read-write", [session]);
+      await this.#recordAgentTabPlace(agent, session, row.id);
+      this.#noteBoundTab(session.id, row.id, agent.agentBindingId, holder, true, signal);
+      return {
+        tabId: row.id,
+        sessionId: session.id,
+        backend,
+        reloaded: !live || woken || reopened,
+        ...(reopened ? { reopened: true } : {}),
+      };
+    } catch (error) {
+      if (reopened)
+        throw new OperationOutcomeUnknown("The tab reopened but could not be attached.");
+      throw error;
+    }
   }
   /**
    * The one rule that ends pages: a live page that no open row binds. Its row is closed, or let
@@ -10757,6 +10763,8 @@ export class BrowserService {
         (placement) => !placement.available && placement.runnerId === chosenRunnerId,
       );
       if (incompatible?.unavailableReason) throw unavailable(incompatible.unavailableReason);
+      // The Home's browser can be enrolled before its stream connects.
+      if (chosenRunnerId === own?.id) return { kind: "runner", runnerId: chosenRunnerId };
       if (connected.length === 0) throw unavailable("No Browser Runtime is connected.");
       throw new OpensteerError({
         code: "bad_request",
@@ -10779,14 +10787,15 @@ export class BrowserService {
       );
       if (incompatible?.unavailableReason) throw unavailable(incompatible.unavailableReason);
     }
-    const beside = connected.find((placement) => placement.runnerId === own?.id);
-    if (beside) return placementSelector(beside);
+    const beside = placements.find((placement) => placement.runnerId === own?.id);
+    if (beside?.available) return placementSelector(beside);
     if (connected.length === 1 && connected[0]) return placementSelector(connected[0]);
     if (connected.length > 1) throw runnerPlacementConflict(connected);
+    // A connected stream still checking its profile inventory can use the same bounded wait.
+    if (own && (!beside?.unavailableReason || this.#targetResolver?.pendingAdmission?.(own.id)))
+      return { kind: "runner", runnerId: own.id };
     const incompatible = placements.find((placement) => placement.unavailableReason);
     if (incompatible?.unavailableReason) throw unavailable(incompatible.unavailableReason);
-    // Nothing is connected yet: the hosting computer's browser is the one on its way.
-    if (own) return { kind: "runner", runnerId: own.id };
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
     if (main && this.#targetResolver?.waitForTarget) return { kind: "runner", runnerId: main.id };
     throw unavailable("No Browser Runtime is connected.");

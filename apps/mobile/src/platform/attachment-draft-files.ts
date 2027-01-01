@@ -13,7 +13,7 @@ import { getDocumentAsync } from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { photoAsJpeg } from "./photo-file.js";
-import { shareFileBytes } from "./share-file-bytes.js";
+import { fitFileName, shareFileBytes } from "./share-file-bytes.js";
 import type { HostClient } from "@opensteer/client/host";
 import { discardPastedImage } from "../../modules/composer-editor/files.js";
 
@@ -121,27 +121,6 @@ function invalidDraftScope(): never {
   throw new Error("This attachment draft has an invalid scope.");
 }
 
-/** The most of a name the Home stores, in bytes. */
-const nameMaxBytes = 255;
-
-/** The name another app gave a file, as the Home stores one: its start and its extension. */
-function storableName(given: string): string {
-  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
-  let name = given.replace(/[\p{Cc}/\\]+/gu, "-").trim();
-  if (bytes(name) > nameMaxBytes) {
-    const extension = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
-    let room = nameMaxBytes - bytes(extension);
-    let stem = "";
-    for (const character of name) {
-      room -= bytes(character);
-      if (room < 0) break;
-      stem += character;
-    }
-    name = `${stem.trim()}${extension}`;
-  }
-  return /^\.{0,2}$/u.test(name) ? "File" : name;
-}
-
 /** A type another app gave a file, without what may follow it, as in `text/plain; charset=utf-8`. */
 function storableMediaType(given: string): string {
   const type = AttachmentMediaTypeSchema.safeParse(given.split(";")[0]!.trim().toLowerCase());
@@ -153,7 +132,7 @@ async function copyToPrivateDraft(
   scope: LocalAttachmentDraftScope,
 ): Promise<PickedAttachmentSource> {
   const mediaType = storableMediaType(source.mediaType);
-  const name = storableName(source.name);
+  const name = fitFileName(source.name.replace(/[\p{Cc}/\\]+/gu, "-").trim()) || "File";
   const directory = draftDirectory(scope);
   directory.create({ idempotent: true, intermediates: true });
   const chosen = new File(source.uri);
@@ -306,4 +285,4 @@ export async function shareChatAttachment(
   await shareFileBytes(new Uint8Array(await blob.arrayBuffer()), name, blob.type);
 }
 
-export { shareFileBytes } from "./share-file-bytes.js";
+export { shareFileBytes, shareFileParts } from "./share-file-bytes.js";

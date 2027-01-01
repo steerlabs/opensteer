@@ -383,6 +383,8 @@ export const HostApiErrorSchema = z.object({
   code: OpensteerErrorCodeSchema,
   message: z.string().min(1),
   reason: z.string().min(1).optional(),
+  /** A workspace-wake-notice can arrive before the environment update. */
+  trafficRestUntil: z.iso.datetime().optional(),
   retryable: z.boolean(),
 });
 

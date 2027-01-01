@@ -7,6 +7,27 @@ import {
 } from "./account-directory-refresh.js";
 
 describe("AccountDirectoryRefreshService", () => {
+  it("allows a changed Home route to be discovered after a clock correction", async () => {
+    vi.useFakeTimers();
+    const service = new AccountDirectoryRefreshService({ eligible: () => true });
+    const refresh = vi.fn(async () => undefined);
+    service.attach(refresh);
+    try {
+      await expect(service.request("app-focus")).resolves.toBe("refreshed");
+      vi.setSystemTime(Date.now() - 3_600_000);
+      await vi.advanceTimersByTimeAsync(accountDirectoryRecoveryCooldownMilliseconds - 1);
+      await expect(service.request("network-online")).resolves.toBe("throttled");
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(service.request("route-recovery")).resolves.toBe("refreshed");
+      expect(refresh).toHaveBeenCalledTimes(2);
+      // Some platforms pause performance.now() throughout system sleep.
+      vi.setSystemTime(Date.now() + accountDirectoryRefreshCooldownMilliseconds);
+      await expect(service.request("system-resume")).resolves.toBe("refreshed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("syncs at most once per cooldown across trigger sources and never queues a trailing sync", async () => {
     const clock = { value: 1_000 };
     const refresh = vi.fn(async () => undefined);

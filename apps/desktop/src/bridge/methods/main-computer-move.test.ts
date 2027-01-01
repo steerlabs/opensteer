@@ -1,3 +1,5 @@
+import { AccountRequestError } from "@opensteer/client/connections";
+import { desktopRefusalWords, settleDesktopAccessAnswer } from "@opensteer/protocol/desktop";
 import { createId } from "@opensteer/core";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
@@ -32,6 +34,43 @@ describe("moving Opensteer to this Mac over the bridge", () => {
 
     await handleDismissMainComputerNotice(context)(event(), { bridgeToken });
     expect(moves.dismissNotice).toHaveBeenCalledOnce();
+  });
+
+  it("carries the Account’s Start new refusal to the window and leaves faults unconfirmed", async () => {
+    const moves = service();
+    const start = () =>
+      handleStartNewHere(bridgeContext(moves, true))(event(), {
+        bridgeToken,
+        input: { deploymentId: createId("deployment") },
+      });
+    const message =
+      "Starting a new Opensteer isn't available while yours is on this Cloud Computer.";
+    moves.startNewHere.mockRejectedValueOnce(
+      new AccountRequestError({
+        code: "conflict",
+        status: 409,
+        reason: "main-computer-target-unavailable",
+        message,
+      }),
+    );
+    const answer = await start();
+    expect(answer).toEqual({ refused: message });
+    let refusal: unknown;
+    try {
+      settleDesktopAccessAnswer(answer);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(desktopRefusalWords(refusal)).toBe(message);
+    for (const error of [
+      new Error("Could not read the local record"),
+      new AccountRequestError({ code: null, status: 409, message: "Unexpected response" }),
+      new AccountRequestError({ code: "conflict", status: 503, message: "Service unavailable" }),
+      new AccountRequestError({ code: null, status: 503, message: "Service unavailable" }),
+    ]) {
+      moves.startNewHere.mockRejectedValueOnce(error);
+      await expect(start()).rejects.toBe(error);
+    }
   });
 
   it("refuses Start new outside the application window", async () => {

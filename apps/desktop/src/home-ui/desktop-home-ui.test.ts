@@ -780,6 +780,74 @@ describe("the main window's UI for its Home", () => {
     expect(ui.entryFailed(`${origin}/`, new Error("x"))).toBe("app://opensteer/");
   });
 
+  it.each(["reading the entry", "waiting for startup"])(
+    "reopens Custom after closing the window while %s",
+    async (phase) => {
+      const { ui, home, window, preferences } = await setup();
+      const { deployment, origin } = newHome();
+      home.active = { n: 1, compatible: true };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      window.current = "";
+      await ui.attach(deployment);
+
+      const entry = ui.entryUrl();
+      if (phase === "waiting for startup") {
+        window.current = await entry;
+        expect(window.current).toBe(`${origin}/`);
+        ui.committed(window.current);
+      }
+      ui.releaseWindow(window);
+      await entry;
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      ui.setWindow(new FakeWindow());
+      expect.soft(preferences.value.recovery[deployment]).toBeUndefined();
+      expect(await ui.entryUrl()).toBe(`${origin}/`);
+    },
+  );
+
+  it("keeps Custom when closing the window interrupts its load", async () => {
+    const { ui, home, window, preferences } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    const load = vi.spyOn(window, "load").mockImplementationOnce(async () => {
+      ui.releaseWindow(window);
+      throw new Error("WebContents destroyed before reload finished.");
+    });
+    await ui.attach(deployment);
+
+    expect.soft(load).toHaveBeenCalledOnce();
+    expect.soft(preferences.value.recovery[deployment]).toBeUndefined();
+    ui.setWindow(new FakeWindow());
+    expect(await ui.entryUrl()).toBe(`${origin}/`);
+  });
+
+  it("gives a replacement window its own startup timeout even if the old window releases late", async () => {
+    const { ui, home, window, preferences } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await ui.attach(deployment);
+    const replacement = new FakeWindow();
+    replacement.current = "";
+    ui.setWindow(replacement);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(replacement.loads).toEqual([]);
+
+    replacement.current = await ui.entryUrl();
+    expect(replacement.current).toBe(`${origin}/`);
+    ui.committed(replacement.current);
+    ui.releaseWindow(window);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(replacement.loads).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(replacement.loads).toEqual(["app://opensteer/"]);
+    expect(preferences.value.recovery[deployment]).toEqual({
+      buildId: buildId(1),
+      reason: "failed",
+    });
+  });
+
   it("falls back to Opensteer's own UI when the Home's UI does not start in time", async () => {
     const { ui, home, window, log } = await setup();
     const { deployment, origin } = newHome();

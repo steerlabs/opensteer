@@ -20,6 +20,7 @@ import {
   WorkspaceWakeSchema,
   workspaceStartsAnewHeader,
   workspacePowerHeader,
+  workspaceTrafficRestHeader,
   managedWorkspaceHeader,
   accountCloudComputerCheckoutPath,
   accountCloudComputersPath,
@@ -610,21 +611,31 @@ export function registerCloudComputerRoutes(
             const input = WorkspaceWakeSchema.safeParse(request.body);
             if (!input.success)
               throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
+            const status = () =>
+              store.workspacePower(id, request.headers.authorization, input.data);
             if (action === "status") {
-              const power = await store.workspacePower(
+              const { power, trafficRestUntil } = await status();
+              if (power) reply.header(workspacePowerHeader, power);
+              if (trafficRestUntil) reply.header(workspaceTrafficRestHeader, trafficRestUntil);
+              return reply.code(204).send();
+            }
+            try {
+              const { startsAnew } = await store.wakeWorkspace(
                 id,
                 request.headers.authorization,
                 input.data,
               );
-              if (power) reply.header(workspacePowerHeader, power);
-              return reply.code(204).send();
+              if (startsAnew) reply.header(workspaceStartsAnewHeader, "1");
+            } catch (error) {
+              // After rollback, confirm with the same Home check as a status read. Keep the
+              // original refusal even if that read fails. Its wording never decides the reason.
+              if (error instanceof ControlPlaneError && error.code === "unavailable") {
+                const current = await status().catch(() => undefined);
+                if (current?.trafficRestUntil)
+                  reply.header(workspaceTrafficRestHeader, current.trafficRestUntil);
+              }
+              throw error;
             }
-            const { startsAnew } = await store.wakeWorkspace(
-              id,
-              request.headers.authorization,
-              input.data,
-            );
-            if (startsAnew) reply.header(workspaceStartsAnewHeader, "1");
             return reply.code(204).send();
           },
         );

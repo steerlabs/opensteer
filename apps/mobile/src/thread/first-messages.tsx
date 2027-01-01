@@ -1,4 +1,9 @@
-import { localRow, type HostClient, type StoredMessage } from "@opensteer/client/host";
+import {
+  localRow,
+  type HostClient,
+  type MessageTakeBack,
+  type StoredMessage,
+} from "@opensteer/client/host";
 import type { UserId } from "@opensteer/core";
 import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -20,11 +25,11 @@ export function FirstMessages(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onNotice: (line: ActionLineValue) => void;
-  readonly onRestored: (row: StoredMessage) => void;
+  readonly onEdit: (key: string) => Promise<MessageTakeBack>;
   readonly rows: readonly StoredMessage[];
   readonly userId: UserId;
 }): ReactNode {
-  const { hostClient, onRestored, rows, userId } = props;
+  const { hostClient, rows, userId } = props;
   // The tabs and apps on a message are named, and open, as they do in the task it becomes.
   const open = useOpenPlace(props.deploymentId);
   const surfaces = useMemo<TranscriptSurfaces>(
@@ -37,10 +42,7 @@ export function FirstMessages(props: {
     entries,
     hostClient,
     onNotice: props.onNotice,
-    onRestored: (key) => {
-      const row = rows.find(({ localId }) => localId === key);
-      if (row) onRestored(row);
-    },
+    onEdit: props.onEdit,
   });
   return (
     <TranscriptHostClientContext value={hostClient}>

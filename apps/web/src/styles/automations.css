@@ -543,6 +543,14 @@
   font-size: var(--text-md);
 }
 
+.automation-run__reply {
+  align-self: flex-start;
+  padding-block: var(--space-4);
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+  text-decoration: underline;
+}
+
 .automation-run__output {
   margin-top: var(--space-4);
 }

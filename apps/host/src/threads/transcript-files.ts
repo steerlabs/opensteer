@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { delay } from "@opensteer/shared/delay";
 import { isPlayableMedia, opensAsPage, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
@@ -82,13 +83,39 @@ function pageLinks(html: string): PageLinks {
   return { addresses: [...addresses], more, tooLong };
 }
 
+/** The computer is connected, but has not confirmed Agent home on this connection yet. */
+class HomeConnecting extends ComputerWoke {
+  readonly wait: () => Promise<void>;
+
+  constructor(ready: () => boolean | undefined, signal: AbortSignal) {
+    super();
+    this.wait = async () => {
+      const deadline = Date.now() + 15_000;
+      while (!ready()) {
+        if (Date.now() >= deadline) throw homeTimeout();
+        await delay(250, signal);
+      }
+    };
+  }
+}
+
+function homeTimeout() {
+  return new OpensteerError({
+    code: "timeout",
+    message: "The computer did not finish connecting. Try opening the file again.",
+    retryable: true,
+  });
+}
+
 async function onceAwake<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
     if (!(error instanceof ComputerWoke)) throw error;
+    if (error instanceof HomeConnecting) await error.wait();
   }
   return read().catch((error: unknown) => {
+    if (error instanceof HomeConnecting) throw homeTimeout();
     throw error instanceof ComputerWoke ? fileUnavailable() : error;
   });
 }
@@ -263,10 +290,13 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
 }
 export function createTranscriptFileServices({
   wake,
+  homeReady,
   ...options
 }: ConstructorParameters<typeof AssetService>[0] & {
   /** Waits for a sleeping computer; false where it is awake or does not come. */
   readonly wake?: (runnerId: RunnerId, signal: AbortSignal, reply: boolean) => Promise<boolean>;
+  /** Only a connected Home computer supporting file reads has readiness to report. */
+  readonly homeReady?: (runnerId: RunnerId) => boolean | undefined;
 }) {
   const { access } = options;
   const assets = new AssetService(options);
@@ -280,8 +310,19 @@ export function createTranscriptFileServices({
       transport: {
         ...transport,
         requestHomeFile: async (runnerId, request, signal, ...rest) => {
-          if (await wake(runnerId, signal, request.type === "host.home-files.reply"))
-            throw new ComputerWoke();
+          const woke = await wake(runnerId, signal, request.type === "host.home-files.reply");
+          // A wake can finish at registration, before the first file can be read. Wait once,
+          // then resolve the task and its folder anew, even if somebody else woke it.
+          if (
+            (request.type === "host.home-files.resolve" ||
+              request.type === "host.home-files.read" ||
+              request.type === "host.home-files.download") &&
+            request.root !== "output-images" &&
+            !(typeof request.root === "object" && request.root.workspace === "away") &&
+            homeReady?.(runnerId) === false
+          )
+            throw new HomeConnecting(() => homeReady(runnerId), signal);
+          if (woke) throw new ComputerWoke();
           return transport.requestHomeFile(runnerId, request, signal, ...rest);
         },
       },

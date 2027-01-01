@@ -2,7 +2,7 @@ import { mockInputQueue } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { initializeMessageOutbox, createMessageOutboxStorage } from "@opensteer/client/host";
-import { createId, ModelSelectionSchema } from "@opensteer/core";
+import { createId, messageTextPartMaxLength, ModelSelectionSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -90,6 +90,7 @@ function fakeEditor(
   overrides: Partial<WaitingMessageEditor> = {},
 ): WaitingMessageEditor {
   return {
+    releaseLease: vi.fn(async () => undefined),
     cancel: vi.fn(async () => undefined),
     content: typeof body === "string" ? [{ text: body, type: "text" }] : body,
     leaseId: "lease",
@@ -519,6 +520,58 @@ describe("WaitingInputs", () => {
     expect(editor.cancel).not.toHaveBeenCalled();
   });
 
+  async function attachNote(container: HTMLElement) {
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const files = [new File(["abc"], "notes.txt", { type: "text/plain" })];
+      Object.defineProperty(input, "files", { configurable: true, value: files });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+
+  it("retries a queued edit with exactly the same newly attached file", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    onTestFinished(() => client.dispose());
+    const editor = fakeEditor("Read this");
+    vi.mocked(editor.save).mockRejectedValueOnce(new TypeError("Connection lost"));
+    client.editWaitingMessage = async () => editor;
+    const container = mount(
+      render(client, inputsOf([item("mine", "Read this", { canEdit: true })])),
+    );
+    await clickWords(container, "mine");
+    await attachNote(container);
+    await press(field(container)!, "Enter");
+    expect(editor.save).toHaveBeenCalledWith(
+      [{ type: "text", text: "Read this" }, expect.objectContaining({ name: "notes.txt" })],
+      0,
+    );
+    await act(async () => button(container, "Try again").click());
+    expect(editor.save).toHaveBeenCalledTimes(2);
+    const [first, retry] = vi.mocked(editor.save).mock.calls;
+    expect(retry).toEqual(first);
+  });
+
+  it("waits for an edit's upload before offering its words or its file alone as a new message", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    onTestFinished(() => client.dispose());
+    const upload = Promise.withResolvers<void>();
+    const send = client.uploadAttachment.bind(client);
+    vi.spyOn(client, "uploadAttachment").mockImplementation(async (input) => {
+      await upload.promise;
+      return send(input);
+    });
+    client.editWaitingMessage = async () => fakeEditor("Old");
+    const container = mount(render(client, inputsOf([item("mine", "Old", { canEdit: true })])));
+    await clickWords(container, "mine");
+    await write(field(container)!, "Read this");
+    await attachNote(container);
+    await act(async () => root?.render(render(client, [])));
+    expect(button(container, "Send as new message").disabled).toBe(true);
+    await act(async () => upload.resolve());
+    await write(field(container)!, "");
+    expect(button(container, "Send as new message").disabled).toBe(false);
+  });
+
   it("opens an edit from the full body only: the preview stays locked until the lease read returns", async () => {
     const page = {
       type: "browser-page",
@@ -566,6 +619,64 @@ describe("WaitingInputs", () => {
       0,
     );
   });
+
+  it("holds the attempted words for Try again after a lost save reply", async () => {
+    const editor = fakeEditor("Old");
+    vi.mocked(editor.save).mockRejectedValueOnce(new TypeError("Lost the reply"));
+    const client = { editWaitingMessage: async () => editor } as unknown as HostClient;
+    const container = mount(render(client, inputsOf([item("mine", "Old", { canEdit: true })])));
+    await clickWords(container, "mine");
+    await write(field(container)!, "Already taken");
+    await press(field(container)!, "Enter");
+    expect(field(container)?.readOnly).toBe(true);
+    expect(field(container)?.value).toBe("Already taken");
+    await act(async () => root?.render(render(client, [])));
+    expect(buttons(container)).not.toContain("Send as new message");
+    await act(async () => button(container, "Try again").click());
+    expect(editor.save).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(editor.save).mock.calls[1]).toEqual(vi.mocked(editor.save).mock.calls[0]);
+  });
+
+  it.each(["characters", "bytes"])(
+    "reports a queued edit with too many %s before dispatch",
+    async (limit) => {
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const client = new HttpHostClient({ baseUrl: "http://mock-host", fetch });
+      onTestFinished(() => client.dispose());
+      const messageId = createId("message");
+      const threadId = createId("thread");
+      const editor = fakeEditor("Old", {
+        save: async (content, expectedRevision) => {
+          await client.dispatch({
+            content: [...content],
+            expectedRevision,
+            idempotencyKey: "input-edit:test",
+            leaseId: "0123456789abcdef",
+            messageId,
+            threadId,
+            type: "thread.input.edit",
+          });
+          throw new Error("Unexpected dispatch");
+        },
+      });
+      client.editWaitingMessage = async () => editor;
+      const container = mount(
+        render(client, inputsOf([item(messageId, "Old", { canEdit: true })], { threadId })),
+      );
+      await clickWords(container, messageId);
+      const body =
+        limit === "characters" ? "x".repeat(messageTextPartMaxLength + 1) : "字".repeat(130_000);
+      await write(field(container)!, body);
+      await press(field(container)!, "Enter");
+      expect(fetch).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/too long/i);
+      expect(buttons(container)).not.toContain("Try again");
+      expect(field(container)?.readOnly).toBe(false);
+      expect(field(container)?.value.length).toBe(body.length);
+      await write(field(container)!, "Shorter");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    },
+  );
 
   it("Escape ends the edit unsaved and lets the message go on", async () => {
     const editor = fakeEditor("Draft");
@@ -816,6 +927,48 @@ describe("WaitingInputs", () => {
       client.dispose();
     }
   });
+
+  it("does not offer to resend a queued edit taken while its save is being confirmed", async () => {
+    const save = Promise.withResolvers<{ revision: number; editedAt: string }>();
+    const editor = fakeEditor("Old", { save: vi.fn(() => save.promise) });
+    const client = { editWaitingMessage: async () => editor } as unknown as HostClient;
+    const container = mount(render(client, inputsOf([item("mine", "Old", { canEdit: true })])));
+    await clickWords(container, "mine");
+    await write(field(container)!, "Already saved");
+    await press(field(container)!, "Enter");
+
+    // The queue update can beat the reply to Save.
+    await act(async () => root?.render(render(client, [])));
+    expect(buttons(container)).not.toContain("Send as new message");
+    expect(container.textContent).toContain("Saving…");
+    await act(async () => save.resolve({ editedAt: "2026-10-31T12:01:00.000Z", revision: 1 }));
+    expect(field(container)).toBeNull();
+    expect(editor.save).toHaveBeenCalledOnce();
+  });
+
+  it.each(["edited", "taken"])(
+    "retries a lost save reply as the same edit when the queue shows it %s",
+    async (state) => {
+      const editor = fakeEditor("Old");
+      vi.mocked(editor.save).mockRejectedValueOnce(new TypeError("Connection lost"));
+      const client = { editWaitingMessage: async () => editor } as unknown as HostClient;
+      const old = item("mine", "Old", { canEdit: true });
+      const container = mount(render(client, inputsOf([old])));
+      await clickWords(container, "mine");
+      await write(field(container)!, "My edit");
+      await press(field(container)!, "Enter");
+      const next = state === "taken" ? [] : inputsOf([edited(old, "My edit", 1)]);
+      await act(async () => root?.render(render(client, next)));
+
+      expect(buttons(container)).not.toContain("Send as new message");
+      expect(container.textContent).toContain("Couldn’t confirm");
+      await act(async () => button(container, "Try again").click());
+      expect(editor.save).toHaveBeenCalledTimes(2);
+      const [first, retry] = vi.mocked(editor.save).mock.calls;
+      expect(retry).toEqual(first);
+      expect(field(container)).toBeNull();
+    },
+  );
 
   it("a save under way holds its editor: Escape waits, and only that save closes it", async () => {
     let saved!: (edit: { revision: number; editedAt: string }) => void;

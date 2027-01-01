@@ -6,6 +6,53 @@ import { jsonValue } from "./store-primitives.js";
 import { searchTaskMessages } from "./thread-history.js";
 
 describeStore("searching a word said many times", (it) => {
+  it("looks up the newest message only until the page of matching titles fills", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("titles");
+    // The two most recent matches have nothing published. Keep looking past those two.
+    await sql`
+      insert into threads (id, lineage_root_thread_id, purpose, title, icon_source, color,
+        environment_id, harness_instance_id, model_selection, created_by, created_by_principal_id, asked_at)
+      select t.id, t.id, 'task', 'Orchard ' || n, icon_source, color, environment_id, harness_instance_id,
+        model_selection, created_by, created_by_principal_id, now() - n * interval '1 minute'
+      from threads cross join (
+        select n, 'thr_90000000-0000-4000-8000-' || lpad(n::text, 12, '0') as id
+        from generate_series(1, 100) n
+      ) t
+      where threads.id = ${task.threadId}
+    `.execute(f.database);
+    await sql`
+      insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content,created_at,published)
+      select 'msg_' || gen_random_uuid(), t.id, 1, kind, actor_principal_id, author, content, now(),
+        t.title not in ('Orchard 1', 'Orchard 2')
+      from (select * from messages where thread_id = ${task.threadId} limit 1) m
+      cross join threads t where t.title like 'Orchard %'
+    `.execute(f.database);
+    await sql`analyze messages, threads`.execute(f.database);
+    await f.database.transaction().execute(async (tx) => {
+      const scans = async () =>
+        (
+          await sql<{ count: number }>`select (seq_scan + coalesce(idx_scan, 0))::int as count
+            from pg_stat_xact_user_tables where relid = 'messages'::regclass`.execute(tx)
+        ).rows[0]!.count;
+      const before = await scans();
+      const results = await searchTaskMessages(tx, task.userId, "orchard");
+      expect(results.map((hit) => hit.title)).toEqual(
+        Array.from({ length: 20 }, (_, i) => `Orchard ${i + 3}`),
+      );
+      // Also allow for the date boundary and looking for the word in message bodies.
+      expect((await scans()) - before).toBeLessThanOrEqual(30);
+    });
+
+    // With every timestamp tied, the id decides both the last place and the order of the page.
+    await sql`update threads set asked_at = now() where title like 'Orchard %'`.execute(f.database);
+    const tied = await searchTaskMessages(f.database, task.userId, "orchard");
+    expect(tied.map((hit) => hit.title)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `Orchard ${100 - i}`),
+    );
+  });
+
   it("finds the message that said it last", async ({ storeFixture: f }) => {
     const task = await f.startRunFixture("message-search");
     const message = await f.database

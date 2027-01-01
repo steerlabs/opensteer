@@ -318,7 +318,7 @@ async function mountBefore(
   } | null = null;
   const listeners = new Set<() => void>();
   await mount(path, {
-    mock: { world },
+    mock: { world, suggestions: { setup: "offered" } },
     hostClient: (source) => {
       const read = source.getSnapshot.bind(source);
       const subscribe = source.subscribe.bind(source);
@@ -350,6 +350,38 @@ async function mountBefore(
 }
 const address = () => visited.at(-1)?.hash ?? "";
 const written = () => composerText(composerField(document.body));
+
+it("keeps Home suggestions for existing tasks even when the computer kind is unreadable", async () => {
+  const arrive = await mountBefore("computer", "/", { world: "seeded" });
+  await expectSuggestions(homeSetupStarter.title);
+  await arrive((state) => ({
+    ...later.computer!(state),
+    activeTasks: [],
+    unreadableResources: ["identity"],
+  }));
+  await click(element('button[aria-label="Dismiss Set up Opensteer"]'));
+  await expectSuggestions();
+  await upsertSuggestions(plan, review);
+  await expectSuggestions(plan.title, review.title);
+});
+
+it("offers setup on a person's own computer before the task list arrives", async () => {
+  await mountBefore("tasks", "/", { homeKind: "mac" });
+  await expectSuggestions(homeSetupStarter.title);
+});
+
+it.each(["computer", "tasks"] as const)(
+  "offers the first Cloud Computer tasks with the composer focused and the %s arriving last",
+  async (missing) => {
+    const arrive = await mountBefore(missing, "/");
+    const field = composerField(document.body);
+    await act(async () => field.focus());
+    await arrive();
+    expect(document.activeElement).toBe(field);
+    expect(element(".hero__title").textContent).toBe(cloudFirstMinutes.title);
+    expect(suggestionTitles()).toEqual(cloudFirstStarters.map(({ title }) => title));
+  },
+);
 
 it.each(["computer", "tasks"] as const)(
   "keeps what was written on the website until it knows where it is: the %s last",
@@ -629,7 +661,12 @@ it("keeps the link for reload while saving is unavailable, without offering it t
       identityConfig: { ...identityConfig!, homeKind: "mac" },
     }));
     expect(written()).toBe("Make a list");
-    expect(offer()).toBeNull();
+    expect(address()).toBe(path.slice(1));
+    // The in-memory draft and the link offer share the same notice category.
+    const notices = document.querySelectorAll('[data-about="unsaved"]');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.textContent).toContain("This draft is not being saved.");
+    expect(notices[0]?.textContent).not.toContain("Add to message");
   } finally {
     restore();
   }

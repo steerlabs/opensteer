@@ -56,6 +56,7 @@ vi.mock("react-native", () => ({
   ActivityIndicator: () => <span>Spinner</span>,
   Platform: { OS: "ios", Version: "26" },
   Pressable: (props: {
+    accessibilityHint?: string;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
@@ -65,6 +66,7 @@ vi.mock("react-native", () => ({
   }) => (
     <button
       aria-checked={props.accessibilityState?.checked}
+      aria-description={props.accessibilityHint}
       aria-label={props.accessibilityLabel}
       disabled={props.disabled}
       onClick={props.onPress}
@@ -355,6 +357,29 @@ describe("answering a question", () => {
     expect(document.querySelector("textarea")?.placeholder).toBe("Type your own answer…");
     await tap("Leave it for now");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(answered({ refund: ["leave"] }));
+  });
+
+  it.each([
+    ["S3", "Leave it for now"],
+    ["Leave it for now", "S3"],
+  ])("describes moving on with %s and sending both answers with %s", async (first, last) => {
+    const dispatch = await render(asking([{ ...backends, multiSelect: false }, refund]));
+    if (first !== "S3") {
+      await tap("Next question");
+      elapse(1_000);
+    }
+    expect(control(first).getAttribute("aria-description")).toBe(
+      "Chooses this answer and moves on",
+    );
+    await tap(first);
+    expect(dispatch).not.toHaveBeenCalled();
+    elapse(1_000);
+    const hint = control(last).getAttribute("aria-description");
+    await tap(last);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      answered({ backends: ["s3"], refund: ["leave"] }),
+    );
+    expect(hint).toBe("Sends all answers");
   });
 
   it("leaves dimmed options unchecked until a fresh tap is safe", async () => {

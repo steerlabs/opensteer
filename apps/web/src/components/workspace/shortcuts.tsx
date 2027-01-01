@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { DesktopForwardedKey, DesktopPersonalTabCommand } from "@opensteer/protocol/desktop";
 import { useLocation, useNavigate } from "react-router";
 import {
+  listedRowThreadId,
   workspaceBrowsers,
   tabAtShortcut,
   tabBeside,
@@ -377,10 +378,11 @@ export function useWorkspaceShortcuts({
           nav.openConversation("/");
           break;
         case "task": {
-          const list = taskList(hostClient.getSnapshot());
+          const snapshot = hostClient.getSnapshot();
+          const list = taskList(snapshot);
           const order = [...list.chats, ...list.open].map((row) => row.threadId);
           const open = taskAt(pathname);
-          const at = open ? order.indexOf(open) : -1;
+          const at = open ? order.indexOf(listedRowThreadId(snapshot, open)) : -1;
           const next = order[at + (key.key.toLowerCase() === "arrowup" ? -1 : 1)];
           if (next === undefined) return false;
           nav.openConversation(nav.threadPath(next));

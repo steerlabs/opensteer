@@ -135,7 +135,7 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toBe(referenced);
   });
 
-  it("keeps the queued message's places beside the draft's own, and refuses only another quote", async () => {
+  it("keeps the queued message’s fresh start and places, and refuses only another quote", async () => {
     const { drafts } = open();
     const firstQuote = "msg_0192f4a1-1111-4000-8000-000000000001";
     const draftQuote = "msg_0192f4a1-2222-4000-8000-000000000002";
@@ -157,6 +157,7 @@ describe("createThreadDraftStore", () => {
           type: "thread.sendMessage",
           delivery: "queue",
           idempotencyKey: "waiting",
+          freshContext: true,
           threadId,
           quotedMessageId,
           content: [
@@ -175,6 +176,7 @@ describe("createThreadDraftStore", () => {
     await expect(restore(draftQuote, "another-tab")).resolves.toBe("restored");
     expect(drafts.readDraft(deploymentId, userId, threadId)).toMatchObject({
       text: "queued\n\ncurrent draft",
+      pick: { freshContext: true },
       quote: { messageId: draftQuote },
       places: [page, { ...page, tabId: "another-tab" }],
     });
@@ -675,6 +677,47 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toBe("two");
   });
 
+  it("keeps a paste over the file limit on screen without blocking other tasks", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const paste = "字".repeat(3_500_000);
+    await drafts.writeDraft(deploymentId, userId, threadId, "Previously saved");
+    const large = drafts.writeDraft(deploymentId, userId, threadId, paste, { debounce: true });
+    // The warning is immediate, before the debounced write even begins.
+    expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+    const other = drafts.writeDraft(deploymentId, userId, otherThreadId, "Keep these words");
+    await Promise.all([large, other]);
+    expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text === paste).toBe(true);
+    expect(drafts.readDraftUnsaved(deploymentId, userId, otherThreadId)).toBe(false);
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    expect(reopened.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("Keep these words");
+    expect(reopened.readDraft(deploymentId, userId, threadId)?.text).toBe("Previously saved");
+
+    await drafts.writeDraft(deploymentId, userId, threadId, "Shortened");
+    expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(false);
+    const shortened = open(privateFiles).drafts;
+    await shortened.load();
+    expect(shortened.readDraft(deploymentId, userId, threadId)?.text).toBe("Shortened");
+  });
+
+  it("forgets an unsaved oversized paste when discarded or signed out", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    const paste = "x".repeat(10 * 1_024 * 1_024 + 1);
+    for (const discard of [
+      () => drafts.discardDraft(deploymentId, userId, threadId),
+      () => drafts.clearScope!({ only: deploymentId }),
+    ]) {
+      await drafts.writeDraft(deploymentId, userId, threadId, paste);
+      expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+      await discard();
+      expect(drafts.readDraft(deploymentId, userId, threadId)).toBeNull();
+      expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(false);
+    }
+  });
+
   it("never loses a draft to a newer one", async () => {
     const { drafts } = open();
     await drafts.load();
@@ -715,7 +758,7 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, "one-more")).toBeNull();
   });
 
-  it("keeps a long paste whole, up to what a message can hold", async () => {
+  it("keeps a long paste whole, even when it needs shortening before send", async () => {
     const { drafts, privateFiles } = open();
     await drafts.load();
     const paste = `${"word ".repeat(messageTextPartMaxLength / 5 - 1)}end`;
@@ -724,10 +767,14 @@ describe("createThreadDraftStore", () => {
     await relaunched.load();
     expect(relaunched.readDraft(deploymentId, userId, threadId)?.text === paste).toBe(true);
 
-    await drafts.writeDraft(deploymentId, userId, threadId, paste.repeat(2));
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(
-      messageTextPartMaxLength,
-    );
+    const tooLong = paste.repeat(2) + " Keep this last line.";
+    await relaunched.writeDraft(deploymentId, userId, threadId, tooLong);
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(tooLong.length);
+    const reopened = open(privateFiles).drafts;
+    await reopened.load();
+    expect(reopened.readDraft(deploymentId, userId, threadId)?.text === tooLong).toBe(true);
+    await reopened.writeDraft(deploymentId, userId, threadId, "Shortened");
+    expect(reopened.readDraft(deploymentId, userId, threadId)?.text).toBe("Shortened");
   });
 
   it("loses drafts rather than the app when the file cannot be read", async () => {
@@ -1486,4 +1533,100 @@ it("re-materializes edits accepted during the retry delay", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("saves an oversized draft’s files only when its words fit with them", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  const file = {
+    attachmentId: "att:new",
+    localUri: "file:///new.draft",
+    mediaType: "text/plain",
+    name: "new.txt",
+    sizeBytes: 10,
+    status: "ready" as const,
+  };
+  await drafts.writeDraft(deploymentId, userId, threadId, "Send this to everyone");
+  const original = drafts.readDraft(deploymentId, userId, threadId);
+  const paste = "字".repeat(3_500_000);
+  const write = vi.spyOn(privateFiles, "writeFileAtomic");
+  await drafts.writeDraft(deploymentId, userId, threadId, paste);
+  await drafts.writeDraftAttachments(deploymentId, userId, threadId, [file]);
+  await drafts.writeDraftPlaces(deploymentId, userId, threadId, [phone]);
+  await drafts.flush();
+  expect(write).not.toHaveBeenCalled();
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+  const live = drafts.readDraft(deploymentId, userId, threadId);
+  expect(live?.text === paste).toBe(true);
+  expect(live?.attachments).toEqual([file]);
+  expect(live?.places).toEqual([phone]);
+  await drafts.writeDraft(deploymentId, userId, otherThreadId, "Ready");
+  const reopened = open(privateFiles).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, threadId)).toEqual(original);
+  expect(reopened.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("Ready");
+  await drafts.writeDraft(deploymentId, userId, threadId, "Keep this private");
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(false);
+  const shortened = open(privateFiles).drafts;
+  await shortened.load();
+  expect(shortened.readDraft(deploymentId, userId, threadId)).toMatchObject({
+    text: "Keep this private",
+    attachments: [file],
+    places: [phone],
+  });
+});
+
+it("clearing a paste over the file cap removes the previous words on restart", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  await drafts.writeDraft(deploymentId, userId, threadId, "Old");
+  await drafts.writeDraft(deploymentId, userId, threadId, "字".repeat(3_500_000));
+  await drafts.writeDraft(deploymentId, userId, threadId, "");
+  await drafts.flush();
+  const reopened = open(privateFiles).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, threadId)).toBeNull();
+});
+
+it("retains a released draft even at the maximum JSON escaping cost", async () => {
+  const { drafts, privateFiles } = open();
+  const previous = "\u0000".repeat(messageTextPartMaxLength);
+  privateFiles.put(
+    filePath,
+    JSON.stringify({
+      schemaVersion: 4,
+      pending: {},
+      drafts: {
+        [threadDraftKey(deploymentId, userId, threadId)]: {
+          text: previous,
+          updatedAt: "2026-09-14T12:00:00.000Z",
+          userId,
+        },
+      },
+    }),
+  );
+  await drafts.load();
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(false);
+  await drafts.writeDraft(deploymentId, userId, threadId, previous + "a");
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+  await drafts.writeDraft(deploymentId, userId, otherThreadId, "Ready");
+  const reopened = open(privateFiles).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, threadId)?.text === previous).toBe(true);
+  expect(reopened.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("Ready");
+});
+
+it("crossing 10 MiB in stages leaves an unrelated short draft writable", async () => {
+  const { drafts, privateFiles } = open();
+  await drafts.load();
+  const almost = "x".repeat(10 * 1024 * 1024 - 450);
+  await drafts.writeDraft(deploymentId, userId, threadId, almost);
+  expect(drafts.readDraftUnsaved(deploymentId, userId, threadId)).toBe(true);
+  const paste = almost + "x".repeat(500);
+  await drafts.writeDraft(deploymentId, userId, threadId, paste);
+  expect(drafts.readDraft(deploymentId, userId, threadId)?.text === paste).toBe(true);
+  await drafts.writeDraft(deploymentId, userId, otherThreadId, "Ready");
+  const reopened = open(privateFiles).drafts;
+  await reopened.load();
+  expect(reopened.readDraft(deploymentId, userId, otherThreadId)?.text).toBe("Ready");
 });

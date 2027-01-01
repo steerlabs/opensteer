@@ -78,6 +78,7 @@ import { browserProfileAccessWarning, controlWarning } from "@opensteer/protocol
 import { quotedName } from "@opensteer/protocol/command-review";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
+import { isConfirmedCommandFailure } from "../commands/command-effect.js";
 import { AgentLiveWork, type AgentWorkGeneration } from "./agent-live-work.js";
 import { isSettledScriptDeadline } from "../computer-use/computer-repl/computer-repl-service.js";
 import { ReplFailureSchema, type ReplFailure } from "../computer-use/computer-repl/messages.js";
@@ -179,6 +180,10 @@ export interface DirectOperationContext {
    * no longer reached.
    */
   recheck(): Promise<void>;
+  /** The REPL hands a command to the browser only after this check passes. */
+  beforeBrowserCommand(): Promise<void>;
+  /** One step already changed the target. A later refusal cannot undo it. */
+  committedStep(): void;
 
   /** Bound to this execution, even if another call uses the same binding. */
   workingIn(tabId: TabId): void;
@@ -190,9 +195,15 @@ export interface DirectOperationContext {
 export class OperationOutcomeUnknown extends Error {
   /** Why, where the Home knows it (the standing a recheck read); else its words may name it. */
   readonly ending: AgentOperationEnding | null;
-  constructor(message?: string, ending: AgentOperationEnding | null = null) {
+  readonly next: string | null;
+  constructor(
+    message?: string,
+    ending: AgentOperationEnding | null = null,
+    next: string | null = null,
+  ) {
     super(message);
     this.ending = ending;
+    this.next = next;
   }
 }
 
@@ -211,7 +222,22 @@ export interface DirectOperation<Result> {
   readonly ownerUserId: UserId;
   readonly agentConnectionId: AgentConnectionId;
   readonly operationKey: string;
-  readonly tool: string;
+  readonly tool:
+    | "browser_use"
+    | "browser_connect"
+    | "computer_use"
+    | "computer_apps"
+    | "tab_list"
+    | "plugin_call"
+    | "plugin_execute"
+    | "plugin_resume"
+    | "ask_person"
+    | "show_to_person"
+    | "card_request"
+    | "saved_login_request"
+    | typeof signInQuestionTool
+    | typeof signInCopyTool
+    | typeof signInChangeTool;
   /** The call's canonical arguments; their digest makes a repeat idempotent. */
   readonly input: unknown;
   /** The concrete target, or null for a read the tool itself filters by the grant. */
@@ -234,6 +260,11 @@ export interface DirectOperation<Result> {
   readonly question?: () => Promise<Extract<RequestPresentation, { kind: "form" }>>;
   /** Passwords owns the sole approval Request and never fills during this operation. */
   readonly passwordsApproval?: true;
+  /** A resumed plugin run continues the program the person already approved. */
+  readonly continuationApproval?: Pick<
+    AgentOperationRow,
+    "decision" | "generation" | "grantRevision"
+  >;
   readonly reportReplay?: true;
   readonly replay?: (
     row: AgentOperationRow,
@@ -963,7 +994,7 @@ export class AgentWorkService {
     const { work, ownerUserId, target, browserSessionId } = copy;
     const binding = agentWorkBinding(work.connectionId, work.generation);
     /** What it did with them, noted once for this work in this browser session, without a value. */
-    const note = (tool: string) => async () => {
+    const note = (tool: typeof signInCopyTool | typeof signInChangeTool) => async () => {
       const { status } = await this.run({
         ownerUserId,
         agentConnectionId: work.connectionId,
@@ -1255,6 +1286,14 @@ export class AgentWorkService {
   ): Promise<AgentOperationRow> {
     const decide = (decision: AgentOperationWrittenDecision) =>
       decideAgentOperation(this.#store.database, row, decision);
+    const approval = operation.continuationApproval;
+    if (
+      row.tool === "plugin_resume" &&
+      approval?.decision?.by === "person" &&
+      approval.generation === row.generation &&
+      approval.grantRevision === row.grantRevision
+    )
+      return decide(approval.decision);
     const review = operationReview(row.mode, row.effect, "direct");
     if (!operation.question && (review === "structural-read" || review === "full-access"))
       return decide({ by: review });
@@ -1442,11 +1481,10 @@ export class AgentWorkService {
       AbortSignal.timeout(Math.max(0, deadline - Date.now())),
     ]);
     const base = { operationId: row.id };
-    /** Whether the executor was called: what fails before it sent nothing. */
-    let started = false;
-    let outstanding = 0;
-    let submitted = 0;
-    const tracksSends = operation.tool === "computer_use";
+    // An opaque executor might send immediately. Only a gate in front of the send
+    // can establish that nothing left, and never once an earlier step has run.
+    let stage: "unsent" | "executing" | "submitted" | "partial" = "unsent";
+    const readStage = () => stage;
     let lastTab: TabId | undefined;
     const historySummary = async (summary: AgentOperationRow["resultSummary"]) => {
       const grant = row.target.grant;
@@ -1499,7 +1537,12 @@ export class AgentWorkService {
       ending: AgentOperationEnding | null,
       reason?: string,
     ): never => {
-      if (!operation.scriptFailure) throw new OperationOutcomeUnknown(message, ending);
+      if (
+        !operation.scriptFailure &&
+        operation.effect === "write" &&
+        operation.tool !== "browser_connect"
+      )
+        throw new OperationOutcomeUnknown(message, ending);
       authorityEnded ??= endedBy(ending, reason);
       throw authorityEnded;
     };
@@ -1507,6 +1550,8 @@ export class AgentWorkService {
       signal.throwIfAborted();
       if (authorityEnded) throw authorityEnded;
       const live = await this.#admit(operation, bindingId).catch(async (error: unknown) => {
+        // A refused lookup has its own public error, including the uniform missing target.
+        if (operation.effect === "read" && !operation.scriptFailure) throw error;
         if (error instanceof OpensteerError)
           endAuthority(error.message, await this.#refusedBy(row));
         throw error;
@@ -1535,7 +1580,7 @@ export class AgentWorkService {
           target: row.target,
           agentReason: row.agentReason,
         });
-        started = true;
+        if (operation.tool !== "computer_use") stage = "executing";
         result = await operation.execute({
           connectionId: row.connectionId,
           generation: row.generation,
@@ -1552,13 +1597,21 @@ export class AgentWorkService {
           signal,
           deadline,
           recheck,
+          beforeBrowserCommand: async () => {
+            if (stage === "executing") stage = "unsent";
+            await recheck();
+            stage = "submitted";
+          },
+          committedStep: () => {
+            stage = "partial";
+          },
           workingIn: (tabId) => {
             lastTab = tabId;
           },
           ...(operation.tool === "computer_use"
             ? {
                 computerSubmitted: () => {
-                  submitted++;
+                  stage = "submitted";
                   if (!signal.aborted && operation.target?.device)
                     this.liveWork.noteComputer(work, operation.target.device.id, operation.target);
                 },
@@ -1574,6 +1627,7 @@ export class AgentWorkService {
           signal.throwIfAborted();
         scriptError = operation.scriptFailure?.(result);
       } catch (error) {
+        const progress = readStage();
         const ended =
           signal.aborted && signal.reason instanceof OpensteerError
             ? signal.reason
@@ -1586,6 +1640,7 @@ export class AgentWorkService {
         if (ended?.reason === workStoppedReason) {
           // Keep only the scope of this Stop, never the script's output.
           const summary = { reason: workStoppedReason } as const;
+          const submitted = progress === "submitted";
           const settled = submitted
             ? await settleAgentOperation(
                 this.#store.database,
@@ -1609,9 +1664,9 @@ export class AgentWorkService {
         // Work cut before its executor began, or a tracked send that admission or authority
         // refused before any command reached the wire (a cut, a recheck, a closed gate, a page or
         // a runtime that changed): nothing left the Home, so it is refused with its own reason.
-        // Any other error is the work's own.
+        const sent = progress === "submitted" || progress === "partial";
         const refusal =
-          !started || (tracksSends && submitted === 0)
+          progress === "unsent" || (!sent && authorityEnded)
             ? (unsentRefusal(error, ended) ??
               (signal.aborted
                 ? {
@@ -1641,12 +1696,20 @@ export class AgentWorkService {
             { ...base, status: "refused", ...(ending ? { ending } : {}) },
           );
         }
+        // Even a read-only plugin call can lose its answer after dispatch. Preserve the
+        // executor's explicit uncertainty. A write needs a refusal before dispatch or a
+        // definite answer. A later refusal cannot undo an earlier step.
+        const definite =
+          (!sent && (error instanceof OpensteerError || error instanceof ToolBlockedError)) ||
+          (progress === "submitted" && isConfirmedCommandFailure(error));
         const outcome =
-          ended || error instanceof OperationOutcomeUnknown || signal.aborted || outstanding > 0
-            ? "unknown"
-            : "failed";
+          !(error instanceof OperationOutcomeUnknown) &&
+          (operation.effect === "read" || (!ended && !signal.aborted && definite))
+            ? "failed"
+            : "unknown";
         // Unknown work has no result, even when history can name its page.
-        const words = ended ? undefined : unknownOutcomeWords(error, ending);
+        const words =
+          ended || outcome === "failed" ? undefined : unknownOutcomeWords(error, ending);
         const settled = await settleAgentOperation(
           this.#store.database,
           row.id,
@@ -1665,7 +1728,7 @@ export class AgentWorkService {
               message: ended.message,
               next: ending ? agentOperationEndingWords[ending].next : interruptedNext,
             },
-            { ...base, status: "unknown", ...(ending ? { ending } : {}) },
+            { ...base, status: outcome, ...(ending ? { ending } : {}) },
           );
         if (outcome === "unknown")
           return { status: "unknown", ...base, next: unknownOperationNext(ending, words) };
@@ -1677,11 +1740,7 @@ export class AgentWorkService {
       } catch (error) {
         this.#onError(error);
       }
-      if (
-        (outstanding > 0 && (!scriptError || !isSettledScriptDeadline(scriptError))) ||
-        scriptError?.code === "outcome-unknown" ||
-        (operation.scriptFailure && signal.aborted)
-      ) {
+      if (scriptError?.code === "outcome-unknown" || (operation.scriptFailure && signal.aborted)) {
         // A command was submitted and never answered: its effect is unknown.
         const uncertainty = scriptError?.code === "outcome-unknown" ? scriptError : undefined;
         const ending =
@@ -1722,7 +1781,12 @@ export class AgentWorkService {
               }
             : summary,
         ),
-      );
+      ).catch(async (error: unknown) => {
+        // A lost discovery result is safe to ask for again. Keep retries on the same receipt.
+        if (!operation.reportReplay || operation.effect !== "read") throw error;
+        await settleAgentOperation(this.#store.database, row.id, "failed", null);
+        return null;
+      });
       this.#changed(row.userId, [row.connectionId]);
       if (!settled) return recorded();
       if (scriptError)
@@ -1750,7 +1814,7 @@ export function agentResultSummary({ resultSummary }: Pick<AgentOperationRow, "r
 
 export async function withAgentOperationReceipt<Result>(
   database: OpensteerStore["database"],
-  row: Pick<AgentOperationRow, "id" | "userId" | "connectionId">,
+  row: Pick<AgentOperationRow, "id" | "userId" | "connectionId" | "state">,
   perform: () => Promise<Result>,
 ): Promise<Result> {
   try {
@@ -1764,12 +1828,19 @@ export async function withAgentOperationReceipt<Result>(
     // A wait can still be resumed by another call. Only a recorded outcome is final here.
     const current = await database
       .selectFrom("agentOperations")
-      .select("outcome")
+      .select(["state", "outcome"])
       .where("userId", "=", row.userId)
       .where("connectionId", "=", row.connectionId)
       .where("id", "=", row.id)
       .executeTakeFirst()
       .catch(() => undefined);
+    // The executor may have lost its settlement write. A hand-off already has a number
+    // and must give the same uncertainty as a replay, even if this read also failed.
+    if ((current?.state ?? row.state) === "handed-off")
+      throw new AgentOperationFailure(new OperationOutcomeUnknown(unknownOperationNext(null)), {
+        operationId: row.id,
+        status: "unknown",
+      });
     const status = current?.outcome;
     throw new AgentOperationFailure(error, {
       operationId: row.id,
@@ -1833,13 +1904,6 @@ function unsentRefusal(
       readonly next?: string;
     }
   | undefined {
-  // The authority recheck before a send: the grant, the mode or the connection changed.
-  if (!ended && error instanceof OperationOutcomeUnknown)
-    return {
-      code: "access_changed",
-      reason: "authority",
-      message: error.message || "The connected agent's access changed during this work.",
-    };
   const refusal = ended ?? (error instanceof OpensteerError ? error : null);
   if (!refusal) return undefined;
   const { message } = refusal;

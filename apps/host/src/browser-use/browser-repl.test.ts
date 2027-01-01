@@ -999,13 +999,16 @@ describe("browser REPL", () => {
           throw method === "Runtime.evaluate" ? internal : cdp;
         },
       });
-      expect(
-        await run(`${bind} try { await page.cdp("Runtime.evaluate"); } catch (error) {
-        return [error.code, error.message, Object.keys(error)];
-      }`),
-      ).toEqual({ content: [text(["failed", "Browser operation failed.", ["code"]])] });
+      const caught = await run(`${bind} try { await page.cdp("Runtime.evaluate"); } catch (error) {
+        print([error.code, error.message, Object.keys(error)]);
+      }`);
+      const message =
+        "A browser action did not confirm its outcome. Observe the page before trying again.";
+      expect(caught.content).toContainEqual(text(["outcome-unknown", message, ["code"]]));
+      expect(caught.structuredContent?.error?.code).toBe("outcome-unknown");
+      expect(JSON.stringify(caught)).not.toContain("private");
       expect(await run('await page.cdp("Runtime.evaluate")')).toMatchObject({
-        structuredContent: { error: { code: "failed", message: "Browser operation failed." } },
+        structuredContent: { error: { code: "outcome-unknown", message } },
       });
       expect(log).toHaveBeenCalledWith("browser.repl.port.failed", internal);
       expect(

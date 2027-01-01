@@ -1,4 +1,5 @@
 import { workspaceReturnLabel } from "@opensteer/protocol";
+import { workspaceTrafficNotice } from "../computers/cloud-computer-copy.js";
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
 import { accountDisplayName, addressBefore } from "./account-name.js";
 import type { WithheldAccessModes } from "./access-modes.js";
@@ -480,7 +481,7 @@ function placementState(
       available: false,
       detail:
         asleep && catalog?.status === "authentication-required"
-          ? "Asleep. Wake this computer to sign in"
+          ? (workspaceTrafficNotice(environment) ?? "Asleep. Wake this computer to sign in")
           : catalog?.status === "authentication-required"
             ? [catalog.detail, addressBefore(harness)].filter(Boolean).join(" · ")
             : (catalog?.detail ?? "Checking models on this work location"),
@@ -526,6 +527,7 @@ function placementState(
     available: true,
     continuationIdentity: catalog.continuationIdentity,
     detail:
+      workspaceTrafficNotice(environment) ??
       (asleep ? "Asleep. A task wakes this computer" : undefined) ??
       (catalog.retained ? catalog.detail : undefined) ??
       advertised?.note ??

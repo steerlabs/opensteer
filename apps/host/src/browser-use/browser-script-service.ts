@@ -13,6 +13,7 @@ import {
   type OpensteerStore,
 } from "@opensteer/database";
 
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
 import type { BrowserBindingTabActor } from "../tabs/ports.js";
@@ -134,7 +135,9 @@ function tabAccess(
         { kind: "page", profileId: granted[0]!.id, url: input.url },
         key,
       );
-      return bind(actor, tab.tabId);
+      return bind(actor, tab.tabId).catch(() => {
+        throw new OperationOutcomeUnknown("The tab opened but could not be attached.");
+      });
     },
   };
 }

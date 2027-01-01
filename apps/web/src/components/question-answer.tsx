@@ -436,7 +436,9 @@ export function AnswerField({
             })
           }
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter" && !event.shiftKey) {
+              // Safari can deliver the Enter that confirms a candidate after compositionend.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               if (!event.repeat) submit();
             } else if (event.key === "Escape" && onEscape) {

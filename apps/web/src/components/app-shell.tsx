@@ -86,6 +86,7 @@ import {
   checkTaskDone,
   taskList,
   type TaskDoneQuestion,
+  type TaskRow,
 } from "@opensteer/client/host";
 import { agentsHomeOf } from "./agents-home.js";
 import { AgentDisconnectDialog } from "./agent-disconnect-dialog.js";
@@ -370,10 +371,12 @@ export function AppShell({
   const fullWindow = setupMode;
   const coveredRef = useRef(fullWindow || settingsOpen);
   coveredRef.current = fullWindow || settingsOpen;
-  const nav = useWorkspaceNavigation({
-    deploymentId: snapshot.deploymentId,
-    userId: snapshot.user?.id ?? null,
-  });
+  const conversation = useRef<OpenConversation>({ shown: true, show: () => undefined });
+  const showConversation = useCallback(() => conversation.current.show(), []);
+  const nav = useWorkspaceNavigation(
+    { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null },
+    showConversation,
+  );
   const webLinkNavigation = useRef(nav);
   webLinkNavigation.current = nav;
   const webLinkHere = useRef<string | null>(null);
@@ -414,6 +417,7 @@ export function AppShell({
   const [askWanted, setAskWanted] = useState<{
     readonly deploymentId: string;
     readonly requestId: string;
+    readonly focusVersion: number;
   } | null>(null);
   const asksRead = useHostSelector(hostClient, asksKnown);
   const [accountSignIn, setAccountSignIn] = useState<{
@@ -632,20 +636,29 @@ export function AppShell({
   const [doneQuestion, setDoneQuestion] = useState<
     (TaskDoneQuestion & { readonly chat: boolean }) | null
   >(null);
-  const { address: currentAddress, openConversation, threadPath } = nav;
-  // Done on the task in view moves on to the next one, as the list stood when
-  // it was confirmed, once the Host agrees and only if the reader is still there: under Settings,
-  // which it can be ended from, nothing moves.
+  const { address: currentAddress, focusVersion, openConversation, threadPath } = nav;
+  // Done moves on only if the reader is still there when Home agrees. Under Settings nothing moves.
   const performTaskDone = useCallback(
     async (threadId: string, done: boolean) => {
       const inView = () => {
         const open = coveredRef.current ? null : taskAt(currentAddress().pathname);
         return open !== null && listedRowThreadId(hostClient.getSnapshot(), open) === threadId;
       };
-      const next =
-        done && inView() ? taskAfter(taskList(hostClient.getSnapshot()), threadId) : undefined;
+      const before = done && inView() ? taskList(hostClient.getSnapshot()) : null;
       await hostClient.setTaskDone(threadId, done);
-      if (next !== undefined && inView()) openConversation(next === null ? "/" : threadPath(next));
+      if (!before || !inView()) return;
+      // Changes can reach the list before this reply. Stay on a reopened task, and use the
+      // original order to choose among the neighbors that are still in the list.
+      const latest = hostClient.getSnapshot();
+      if (heldThread(latest, threadId)?.doneAt === null) return;
+      const { chats, open } = taskList(latest);
+      const listed = new Set([...chats, ...open].map((row) => row.threadId));
+      const keep = (row: TaskRow) => row.threadId === threadId || listed.has(row.threadId);
+      const next = taskAfter(
+        { chats: before.chats.filter(keep), open: before.open.filter(keep) },
+        threadId,
+      );
+      openConversation(next === null ? "/" : threadPath(next));
     },
     [currentAddress, hostClient, openConversation, threadPath],
   );
@@ -860,7 +873,6 @@ export function AppShell({
   );
   const viewedPath = useRef(location.pathname);
   viewedPath.current = location.pathname;
-  const conversation = useRef<OpenConversation>({ shown: true, show: () => undefined });
   useEffect(() => {
     let current = true;
     const unsubscribe = hostClient.subscribeNotifications((notification) => {
@@ -931,7 +943,7 @@ export function AppShell({
       // Request is answered, once the asks are read.
       if (target.threadId === null) {
         if (target.requestId)
-          setAskWanted({ deploymentId: target.deploymentId, requestId: target.requestId });
+          setAskWanted({ deploymentId, requestId: target.requestId, focusVersion: focusVersion() });
         else openConversation("/");
         return;
       }
@@ -944,12 +956,11 @@ export function AppShell({
             : undefined,
       );
     },
-    [deploymentId, navigateTo, openConversation, reportFailure],
+    [deploymentId, focusVersion, navigateTo, openConversation, reportFailure],
   );
   openTold.current = (notification) => {
     const target = deploymentId && desktopNotificationTarget(deploymentId, notification);
     if (!target) return;
-    conversation.current.show();
     openNotification(target);
   };
   useEffect(() => {
@@ -967,40 +978,50 @@ export function AppShell({
     const search = new URLSearchParams(location.search);
     if (!deploymentId || !search.has(askSearchParam)) return;
     const asked = RequestIdSchema.safeParse(search.get(askSearchParam));
-    if (asked.success) setAskWanted({ deploymentId, requestId: asked.data });
+    if (asked.success)
+      setAskWanted({ deploymentId, requestId: asked.data, focusVersion: focusVersion() });
     void Promise.resolve(navigateTo(location.pathname, { replace: true })).catch(
       reportFailure("open this question"),
     );
-  }, [deploymentId, location.key, location.pathname, location.search, navigateTo, reportFailure]);
+  }, [
+    deploymentId,
+    focusVersion,
+    location.key,
+    location.pathname,
+    location.search,
+    navigateTo,
+    reportFailure,
+  ]);
   const openAsk = useCallback(
-    (target: RequestTarget) => {
+    (target: RequestTarget, version = focusVersion()) => {
+      const options = { focusRequest: target.requestId, focusVersion: version };
       switch (target.kind) {
         case "task":
-          openConversation(conversationPath(target.threadId), { focusRequest: target.requestId });
+          openConversation(conversationPath(target.threadId), options);
           return;
         case "agent":
-          openConversation(agentViewPath(target.connectionId), {
-            focusRequest: target.requestId,
-          });
+          openConversation(agentViewPath(target.connectionId), options);
           return;
         case "home":
-          openConversation("/", { focusRequest: target.requestId });
+          openConversation("/", options);
       }
     },
-    [openConversation],
+    [focusVersion, openConversation],
   );
   useEffect(() => {
     if (askWanted === null || askWanted.deploymentId !== deploymentId || !asksRead) return;
     setAskWanted(null);
     const target = waitingTarget(hostClient.getSnapshot(), askWanted.requestId);
     if (target) {
-      openAsk(target);
+      openAsk(target, askWanted.focusVersion);
       return;
     }
     // Answered or gone since it was named: where it was asked, which shows its answer, never
     // another ask that happens to be waiting.
     void readAskWithNoTask(hostClient, askWanted.requestId)
-      .then((request) => (request ? openAsk(askTarget(request)) : openConversation("/")))
+      .then((request) =>
+        request ? openAsk(askTarget(request), askWanted.focusVersion) : openConversation("/"),
+      )
       .catch(() => openConversation("/"));
   }, [askWanted, asksRead, deploymentId, hostClient, openAsk, openConversation]);
 

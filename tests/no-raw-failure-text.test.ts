@@ -61,6 +61,8 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason:
       "Carries the network failure to `updateFailureCode`, which logs its code alone, never drawn.",
   },
+  // Only the Account's 409 conflict for Start new or Go on here, written for the person.
+  "apps/desktop/src/bridge/methods/main-computer-move.ts": { count: 1, reason: reasons.account },
   "apps/desktop/src/bridge/methods/passwords.ts": { count: 1, reason: reasons.desktop },
   "apps/desktop/src/browser/browser-page-preload.ts": {
     count: 2,
@@ -173,6 +175,11 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: "Hands an app's failed publish from the cloud record to an agent in a Fix draft.",
   },
   "apps/web/src/components/apps/apps-page.tsx": { count: 1, reason: reasons.oneFunction },
+  // Only UploadPreparationError, the app's own HEIC conversion and file size guidance.
+  "apps/web/src/components/attachments/use-staged-attachments.ts": {
+    count: 1,
+    reason: reasons.local,
+  },
   "apps/web/src/components/devices/add-iphone-dialog.tsx": { count: 1, reason: reasons.desktop },
   "apps/web/src/components/image-actions.tsx": { count: 1, reason: reasons.local },
   "apps/web/src/components/plugins/plugins-area.tsx": { count: 2, reason: reasons.pluginBuild },

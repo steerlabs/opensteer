@@ -1,4 +1,9 @@
-import { linuxIdleBlockerDetail, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
+import {
+  cloudWords,
+  linuxIdleBlockerDetail,
+  sharedFolderPowerWarning,
+  type LinuxWorkspace,
+} from "@opensteer/control-plane-protocol";
 
 export {
   cloudComputerCopy,
@@ -22,6 +27,32 @@ export {
   type CloudComputerCopyId,
 } from "@opensteer/control-plane-protocol";
 
+/** Only a confirmed reset time can replace a wake offer. No traffic amount or notice implies one. */
+export function trafficRestLabel(until: string | undefined, now = new Date()): string | undefined {
+  if (!until || !(Date.parse(until) > now.getTime())) return;
+  const reset = new Date(until);
+  const local = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(reset);
+  const utc = reset.toISOString().slice(0, 16).replace("T", " ");
+  return `Daily traffic limit reached. This computer rests until ${local} your time (${utc} UTC).`;
+}
+
+export function workspaceTrafficNotice(
+  environment: {
+    connected: boolean;
+    managedWorkspace?: true | undefined;
+    trafficRestUntil?: string | null | undefined;
+  },
+  now = new Date(),
+): string | undefined {
+  if (environment.connected || !environment.managedWorkspace) return;
+  return environment.trafficRestUntil === null
+    ? "Checking computer…"
+    : trafficRestLabel(environment.trafficRestUntil, now);
+}
+
 /** Wake replies and suspension reasons carry only the Account's sentence. */
 export function localTrafficReset(notice: string, locale?: string, until?: string): string {
   return notice.replace(
@@ -37,6 +68,20 @@ export function localTrafficReset(notice: string, locale?: string, until?: strin
       }).format(reset);
       return `until ${local} your time (${day} 00:00 UTC)`;
     },
+  );
+}
+
+export function cloudComputerSuspendDetail(
+  workspace: LinuxWorkspace | undefined,
+  personal: boolean,
+) {
+  return (
+    sharedFolderPowerWarning(workspace) ??
+    cloudWords(
+      personal && !(workspace?.state === "failed" && workspace.noMachine)
+        ? "cloud.personal.suspend"
+        : "cloud.suspend.detail",
+    )
   );
 }
 
@@ -69,7 +114,8 @@ export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = fa
   const cost = personal ? "" : " Running time can cost money.";
   const blocker = linuxIdleBlockerDetail(workspace, personal);
   if (blocker) return blocker;
-  if (workspace.trafficToday?.rest) return "Keeps it awake even when nobody uses it.";
+  if (workspace.trafficToday?.rest || sharedFolderPowerWarning(workspace))
+    return "Keeps it awake even when nobody uses it.";
   if (state === "failed")
     return personal
       ? "Confirm the power state before changing this setting."

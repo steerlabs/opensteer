@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import { attachmentMaxBytes } from "@opensteer/core";
+import { attachmentMaxBytes, createId, ThreadIdSchema } from "@opensteer/core";
+import { HostTransportError } from "@opensteer/client/connections";
 import {
   HostClientRequestError,
+  hostMessageOutbox,
   managerFirstMessage,
   managerStart,
   managerWords,
@@ -722,6 +724,90 @@ async function openChat(
     },
   });
 }
+
+it.each([false, true])(
+  "keeps a follow-up confirmed only by the queue on reconnect (truncated %s)",
+  async (truncated) => {
+    await openChat(talk);
+    const view = client.getThreadTranscript(own);
+    const initial = view.getSnapshot();
+    const outbox = hostMessageOutbox(client)!;
+    const reply = Promise.withResolvers<never>();
+    const dispatch = vi.spyOn(client, "dispatch").mockReturnValueOnce(reply.promise);
+    const body = "And check Friday afternoon";
+    await write(field(), body);
+    await act(async () => {
+      element<HTMLButtonElement>(".composer__send").click();
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    });
+    const { localId: clientSendKey } = outbox.getSnapshot().messages[0]!;
+    await act(async () => {
+      client.goOffline();
+      reply.reject(new HostTransportError("unreachable", { outcomeUnknown: true }));
+      await vi.waitFor(() => expect(outbox.getSnapshot().messages[0]?.uncertain).toBe(true));
+    });
+    expect(transcript()).toContain("Not confirmed yet");
+    expect(transcript()).toContain(body);
+
+    // The Home has it, but no Run has taken it into the transcript yet.
+    const userId = client.getSnapshot().user!.id;
+    const id = createId("message");
+    const message = {
+      id,
+      author: { kind: "human" as const, userId, principalId: userId, displayName: "Me" },
+      clientSendKey,
+      createdAt: "2026-12-24T10:00:02.000Z",
+      preview: truncated ? "And check Friday" : body,
+      truncated,
+      revision: 0,
+    };
+    const read = vi.spyOn(view, "getSnapshot").mockReturnValue({
+      ...initial,
+      inputQueue: {
+        threadId: ThreadIdSchema.parse(own),
+        revision: "2",
+        paused: false,
+        steerRunId: null,
+        items: [
+          {
+            message,
+            input: { messageId: id, state: "pending", queueRank: "1" },
+            canEdit: true,
+            canCancel: true,
+            canMove: false,
+            canSteer: false,
+            lease: null,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      await client.load();
+      await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+    });
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(transcript()).not.toContain("Not confirmed yet");
+    const bubble = `[data-message-id="${id}"]`;
+    const bubbles = () =>
+      [...document.querySelectorAll(`${bubble} .message-fold`)].map((node) => node.textContent);
+    expect(bubbles()).toEqual([truncated ? "And check Friday…" : body]);
+    if (truncated) {
+      expect(element(bubble).textContent).not.toContain("Show more");
+      expect(element(bubble).querySelector('[aria-label="Copy message"]')).toBeNull();
+    }
+
+    // A Run takes it before the queue read catches up.
+    const taken = words(id, "next", body, {
+      author: message.author,
+      clientSendKey,
+      messageKind: "input",
+    });
+    read.mockReturnValue({ ...view.getSnapshot(), entries: [...initial.entries, taken] });
+    await act(async () => void (await client.renameThread(own, "Ada")));
+    expect(bubbles()).toEqual([body]);
+    expect(element(bubble).querySelector('[aria-label="Copy message"]')).not.toBeNull();
+  },
+);
 
 it("shows what it says to the person, and all it did when asked", async () => {
   const threadId = own;

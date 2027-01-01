@@ -92,7 +92,7 @@ function placed(places: Record<string, ContextChip["part"]>, error: string | nul
 }
 
 /** A file whose upload ends when the test says so. */
-function uploading() {
+function uploading(connection = session.connection) {
   const id = createId("attachment");
   const details = {
     id,
@@ -103,7 +103,7 @@ function uploading() {
   };
   const upload = Promise.withResolvers<object>();
   const client = {
-    connection: session.connection,
+    connection,
     createAttachment: vi.fn(async () => ({ ...details, state: "uploading" })),
     uploadAttachment: vi.fn(() => upload.promise),
   } as unknown as HostClient;
@@ -150,6 +150,29 @@ it("sends nothing when one of its places cannot be read, and says so", async () 
   await enter();
   expect(send).toHaveBeenCalledOnce();
   expect(node.textContent).not.toContain("Not sent");
+});
+
+it("describes an offline upload without promising to send an unsubmitted draft", async () => {
+  const offline = controlledClientSession();
+  const file = uploading(offline.connection);
+  await render({ connection: offline.connection, attachments: file.attachments });
+  await write("Read this");
+  await act(async () => offline.change({ phase: "recovering", network: "offline", epoch: 2 }));
+  await file.choose();
+  const button = node.querySelector<HTMLButtonElement>(".composer__send")!;
+  expect(button.disabled).toBe(true);
+  const description = document.getElementById(button.getAttribute("aria-describedby")!);
+  expect(description?.textContent).toBe("Waiting for a connection to upload your files.");
+  expect(button.title).toBe(description?.textContent);
+  await act(async () => button.click());
+  await act(async () =>
+    offline.change({ phase: "ready", network: "online", epoch: 3, readyRevision: 2 }),
+  );
+  await file.end();
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(send).not.toHaveBeenCalled();
+  await act(async () => button.click());
+  expect(send).toHaveBeenCalledOnce();
 });
 
 it("waits for the AI and the file, whichever comes last", async () => {

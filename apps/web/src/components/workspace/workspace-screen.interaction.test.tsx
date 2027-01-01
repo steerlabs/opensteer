@@ -781,22 +781,59 @@ it("can still see the reordered sidebar beside an open task, but not through a s
   expect((await action("close-settings")).view?.visibleIds).toEqual(ids);
 });
 
+function pendingChoice() {
+  return client
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) =>
+        request.presentation.kind === "choice" && request.originatingThreadId !== null,
+    )!.request;
+}
+
 it("navigates to a pending request without answering it or running other controls", async () => {
   await mount("/automations");
   await start();
-  const waiting = client.getSnapshot().waitingRequests;
-  const ask = waiting.find(
-    ({ request }) => request.presentation.kind === "choice" && request.originatingThreadId !== null,
-  )!.request;
-  const reply = await request({ referenceId: RequestIdSchema.parse(ask.id) });
+  const ask = pendingChoice();
+  const target = { referenceId: RequestIdSchema.parse(ask.id) };
+  const reply = await request(target);
   expect(reply).toMatchObject({
     status: "changed",
     view: { screen: "request", focusedId: ask.id },
   });
+  const panel = element(`.request-card fieldset[data-request-id="${ask.id}"]`);
+  expect(document.activeElement === panel).toBe(true);
+  expect((await request(target)).status).toBe("already-visible");
   expect(client.getSnapshot().waitingRequests.some(({ request }) => request.id === ask.id)).toBe(
     true,
   );
 });
+
+it("does not confirm the task as the request when the question is gone on arrival", async () => {
+  await mount("/automations");
+  const ask = pendingChoice();
+  vi.spyOn(client, "readRequest").mockResolvedValueOnce(null);
+  const reply = await request({ referenceId: RequestIdSchema.parse(ask.id) });
+  expect(reply).toMatchObject({
+    status: "sent-unconfirmed",
+    view: { screen: "dialog", taskId: ask.originatingThreadId },
+  });
+  expect(document.querySelector(".ref-unavailable")).not.toBeNull();
+});
+
+it("respects a newer keyboard choice while reading a linked request", async () => {
+  await mount("/automations");
+  const ask = pendingChoice();
+  const tab = element<HTMLElement>(".side-tab__main");
+  const read = client.readRequest.bind(client);
+  vi.spyOn(client, "readRequest").mockImplementationOnce(async (...args) => {
+    tab.focus();
+    return read(...args);
+  });
+  const reply = await request({ referenceId: RequestIdSchema.parse(ask.id) });
+  expect(document.activeElement === tab).toBe(true);
+  expect(reply.status).toBe("sent-unconfirmed");
+});
+
 it("Back stays inside the app, with no navigation out from the first history entry", async () => {
   await mount("/automations");
   await start();

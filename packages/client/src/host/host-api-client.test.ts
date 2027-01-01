@@ -612,3 +612,19 @@ it.each([undefined, () => null])(
     expect(fetch).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each([
+  ["x-opensteer-file-size", "6"],
+  ["x-opensteer-file-truncated", "true"],
+])("refuses an incomplete binary reply indicated by %s", async (header, value) => {
+  const client = createHttpHostApiClient({
+    baseUrl: new URL("https://opensteer.example"),
+    fetch: async () => new Response("abc", { headers: { [header]: value } }),
+    onAuthenticationRequired: vi.fn(),
+  });
+  const result = await client["file.content"]({
+    threadId: null,
+    resource: { kind: "home", key: "report", revision: "1" },
+  });
+  expect(result.ok).toBe(false);
+});

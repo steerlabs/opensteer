@@ -1,10 +1,11 @@
 import { personalNoticeLifetimeMs } from "@opensteer/core";
-import type { EnvironmentSummary } from "../host/client.js";
+import type { EnvironmentSummary, HostSnapshot } from "../host/client.js";
 import { machineSelfRunnerId, deviceReasonLabel } from "../host/device-projection.js";
-import type {
-  DeviceConnectedNotice,
-  MachineSummary,
-  RunnerDevicePlatform,
+import {
+  deviceKind,
+  type DeviceConnectedNotice,
+  type MachineSummary,
+  type RunnerDevicePlatform,
 } from "@opensteer/protocol";
 import { formatRelativeTime } from "../host/thread-list-model.js";
 import {
@@ -45,6 +46,29 @@ export function isServiceMachine(machine: MachineSummary): boolean {
  */
 export function hostsDeployment(machine: MachineSummary): boolean {
   return machine.kind === "home";
+}
+
+/**
+ * Null until the Home answers. Older Homes without a homeKind keep their offers.
+ * A Cloud Computer needs a registered Mac, even if it is asleep or offline.
+ */
+export function shouldOfferDeviceApps(
+  snapshot: Pick<HostSnapshot, "identityConfig" | "loadedResources" | "machines">,
+): boolean | null {
+  // Reading these fields subscribes to them, including while their first read is pending.
+  const { identityConfig, machines, loadedResources } = snapshot;
+  if (!identityConfig || !loadedResources.includes("identity")) return null;
+  if (identityConfig.homeKind !== "cloud-computer") return true;
+  if (!loadedResources.includes("machine")) return null;
+  return machines.some(
+    (machine) =>
+      machine.ownership === "mine" &&
+      machine.status !== "pending" &&
+      machine.device?.platform === "macos" &&
+      !machine.phoneDisplay &&
+      // Older lists carry the app's signed device facts without a kind.
+      (machine.kind ?? deviceKind({ ...machine, main: false })) === "computer",
+  );
 }
 
 /* ------------------------------------------------------------------------- *

@@ -91,12 +91,23 @@ export async function openWaitingMessageEditor(
   // retried as the same edit, and changed words or base are a new edit.
   let attempt: { readonly content: string; readonly key: string } | null = null;
 
+  let released = false;
+  const releaseLease = async () => {
+    if (released) return;
+    released = true;
+    // An unanswered release lapses on its own. Keep the save key independent of the hold.
+    await port
+      .dispatch({ leaseId, messageId, threadId, type: "thread.input.lease.release" })
+      .catch(() => undefined);
+    port.leases.delete(leaseId);
+  };
+
   return {
     content,
     leaseId,
     revision,
     touch() {
-      if (ended || renewing || port.now() - renewedAt < editLeaseRenewMs) return;
+      if (ended || released || renewing || port.now() - renewedAt < editLeaseRenewMs) return;
       renewing = true;
       renewedAt = port.now();
       // A renewal that fails is not an error: the lease lapses, and a save
@@ -137,15 +148,11 @@ export async function openWaitingMessageEditor(
         throw error;
       }
     },
+    releaseLease,
     async cancel(): Promise<void> {
       if (ended) return;
       ended = true;
-      // Nothing to report: a lease this could not end lapses on its own, and
-      // until then it is this device's, as other devices see it too.
-      await port
-        .dispatch({ leaseId, messageId, threadId, type: "thread.input.lease.release" })
-        .catch(() => undefined);
-      port.leases.delete(leaseId);
+      await releaseLease();
     },
   };
 }

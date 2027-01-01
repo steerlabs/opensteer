@@ -22,7 +22,7 @@ export interface CameraShot {
   readonly onClosed: () => void;
 }
 
-type OpenCamera = (shot: CameraShot) => void;
+type OpenCamera = (shot: CameraShot) => boolean;
 
 const CameraContext = createContext<{
   readonly open: OpenCamera;
@@ -34,7 +34,7 @@ const CameraContext = createContext<{
  * Opens the camera over the composer this control stands in. It belongs to that control: when the
  * control goes (another task, a question answered here instead), so does the camera.
  */
-export function useComposerCamera(): OpenCamera {
+export function useComposerCamera(): (shot: CameraShot) => void {
   const camera = use(CameraContext);
   const latest = useRef<CameraShot | null>(null);
   const withdraw = camera?.withdraw;
@@ -46,8 +46,8 @@ export function useComposerCamera(): OpenCamera {
   );
   return useCallback(
     (shot) => {
-      latest.current = shot;
-      camera?.open(shot);
+      // An ignored retry must not replace the request this control needs to withdraw.
+      if (camera?.open(shot)) latest.current = shot;
     },
     [camera],
   );
@@ -91,7 +91,7 @@ export function ComposerCameraLayer(props: {
   }, [shown]);
 
   const open = useCallback<OpenCamera>((shot) => {
-    if (wanted.current !== null || !canOpen.current) return;
+    if (wanted.current !== null || !canOpen.current) return false;
     wanted.current = shot;
     void loadCameraPanel()
       .askForCamera()
@@ -115,6 +115,7 @@ export function ComposerCameraLayer(props: {
           );
         else if (answer === "unavailable") cameraUnavailable();
       });
+    return true;
   }, []);
   const [camera] = useState(() => ({ open, withdraw }));
 

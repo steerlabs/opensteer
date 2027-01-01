@@ -295,7 +295,7 @@ export class BrowserToolHandlers {
               contextKey: target.profileId,
               code,
               signal: context.signal,
-              recheck: context.recheck,
+              recheck: context.beforeBrowserCommand,
               workingIn: context.workingIn,
             }),
           );
@@ -390,7 +390,10 @@ export class BrowserToolHandlers {
           `operation:${context.operationId}`,
         )
       ).tab.tabId;
-    if (!target.tabId) context.workingIn(tabId);
+    if (!target.tabId) {
+      context.committedStep();
+      context.workingIn(tabId);
+    }
     const authority: CdpAuthority = {
       ...(context.browserApprovalExpiresAt === undefined
         ? {}
@@ -413,6 +416,7 @@ export class BrowserToolHandlers {
       });
       context.workingIn(page.tabId);
       reopened = page.reopened === true;
+      if (reopened) context.committedStep();
       await context.recheck();
       issued = await this.#ports.issueTicket({
         authority,

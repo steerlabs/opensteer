@@ -1,7 +1,8 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { filePieceMaxBytes, type FilePieceReceipt, type FilePutAnswer } from "@opensteer/protocol";
 import { classifyClientFailure } from "../connections/operation-error.js";
 import type { FileSearchPlace, HostClient } from "./client.js";
-import { messageStorageFingerprint } from "./message-outbox-storage.js";
 
 /** How long a piece the line lost waits before each next try; then the connection decides. */
 const waitsMs = [500, 1_500, 4_000];
@@ -82,9 +83,22 @@ export async function bringFile(
  * The same file for the same draft is the same upload, also after a reload: what a person adds
  * again goes on where it stopped.
  */
-export function broughtFileId(scope: string, file: File): string {
-  const facts = messageStorageFingerprint(
-    JSON.stringify([scope, file.name, file.size, file.lastModified]),
-  );
+export async function broughtFileId(
+  scope: string,
+  file: File,
+  signal?: AbortSignal,
+): Promise<string> {
+  // Two files from different folders can have identical names, sizes and timestamps. Include
+  // every byte before asking to resume, reading a little at a time even for a multi-GB video.
+  const hash = sha256.create();
+  hash.update(utf8ToBytes(JSON.stringify([scope, file.name, file.size, file.lastModified])));
+  const chunk = 1_024 * 1_024;
+  for (let offset = 0; offset < file.size; offset += chunk) {
+    signal?.throwIfAborted();
+    const bytes = await file.slice(offset, offset + chunk).arrayBuffer();
+    hash.update(new Uint8Array(bytes));
+  }
+  signal?.throwIfAborted();
+  const facts = bytesToHex(hash.digest());
   return facts.replace(/^(.{8})(.{4})(.{3})(.{3})(.{12}).*$/u, "$1-$2-8$3-8$4-$5");
 }

@@ -373,6 +373,8 @@ describe("a connected agent's view", () => {
   });
 
   it("loads the exact script only on opening the named page", async () => {
+    // Midnight would split the two steps on this page into separate rows.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 30, 12) });
     await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
     await vi.waitFor(() => expect(log()?.textContent).toContain("Write the pickup notes"));
     const reads = vi.fn(client.rpc["connections.activity"]);

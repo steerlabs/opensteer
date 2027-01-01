@@ -287,6 +287,44 @@ it("keeps words recognised after leaving in the draft they were spoken into", as
   await vi.waitFor(() => expect(composerDrafts.read(draft)?.text).toBe("a good day"));
   await composerDrafts.clear(draft);
 });
+it.each([
+  ["This looks", "completed", "This looks good"],
+  ["", "interrupted", "good"],
+] as const)(
+  "appends only speech when a reopened draft changes to %j (%s)",
+  async (typed, reason, expected) => {
+    const draft = `reopened-${reason}`;
+    const t = await setup(ready, draft);
+    const open = (key: string) => {
+      act(() =>
+        root!.render(
+          <DictationContext value={controller}>
+            <Composer key={key} draftKey={key} onSend={t.send} placeholder="Reply…" />
+          </DictationContext>,
+        ),
+      );
+      return textareaView(composerField(t.node));
+    };
+    const saved = (text: string) =>
+      act(async () => {
+        await vi.waitFor(() => expect(composerDrafts.read(draft)?.text).toBe(text));
+      });
+    await saved("a bad day");
+    await t.start();
+    await t.text();
+    await t.click("Send message");
+    expect(open("another-task").value).toBe("");
+    const reopened = open(draft);
+    expect(reopened.value).toBe("a bad day");
+    rewrite(reopened.element, typed);
+    await saved(typed);
+    await t.emit({ type: "ended", reason, error: null });
+    await saved(expected);
+    expect(reopened.value).toBe(expected);
+    expect(t.send).not.toHaveBeenCalled();
+    await composerDrafts.clear(draft);
+  },
+);
 it("opens microphone settings from the owner notice", async () => {
   const t = await setup({ ...ready, microphone: "denied" } as DictationAvailability);
   await t.click("Start dictation (English)");

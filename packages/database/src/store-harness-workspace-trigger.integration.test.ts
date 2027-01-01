@@ -2028,26 +2028,23 @@ describeStore("PostgreSQL store", (it) => {
     });
     expect(renamed.trigger.nextFireAt).toBe(created.trigger.nextFireAt);
 
-    // A source that names an instant already past stays past. Re-arming it here
-    // is what used to make one-shot Triggers fire again on every edit.
-    const elapsed = await triggers.update({
-      actorThreadId: null,
-      expectedRevisionId: renamed.revision.id,
-      ownerId: fixture.userId,
-      source: {
-        kind: "schedule",
-        schedule: {
-          at: new Date(Date.now() - 1_000).toISOString(),
-          kind: "at",
+    // A refused move neither runs immediately nor replaces the saved revision.
+    await expect(
+      triggers.update({
+        actorThreadId: null,
+        expectedRevisionId: renamed.revision.id,
+        ownerId: fixture.userId,
+        source: {
+          kind: "schedule",
+          schedule: { at: new Date(Date.now() - 1_000).toISOString(), kind: "at" },
         },
-      },
-      triggerId: created.trigger.id,
-    });
-    expect(elapsed.trigger.nextFireAt).toBeNull();
+        triggerId: created.trigger.id,
+      }),
+    ).rejects.toMatchObject({ code: "bad_request", reason: "reminder-time-passed" });
     expect((await triggers.claimDueSchedules(new Date())).occurrences).toEqual([]);
     const rescheduled = await triggers.update({
       actorThreadId: null,
-      expectedRevisionId: elapsed.revision.id,
+      expectedRevisionId: renamed.revision.id,
       ownerId: fixture.userId,
       source: {
         kind: "schedule",

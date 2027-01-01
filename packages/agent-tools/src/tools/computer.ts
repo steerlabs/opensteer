@@ -26,7 +26,7 @@ export const computer_list = defineAgentTool({
   name: "computer_list",
   title: "List computers",
   description:
-    "List the computers and phones you can see, including whether each is online, whether it can run tasks, its live memory, running tasks and power, and which access switches are on. A phone with screen control has phoneDisplay, with availability, navigation buttons, actions and setup. An iPhone names its connected Mac only if you can see that Mac. Listing a computer does not grant access.",
+    "List visible computers and phones, online status, task support, memory, running tasks, power and access. phoneDisplay gives controls and setup. A paired Mac appears only if visible. Listing grants no access. A Run's other-computers note lists SSH aliases and permissions to run shell commands or copy, move or transfer files.",
   input: z.strictObject({
     cursor: CursorSchema.optional().describe("nextCursor from the previous page."),
   }),

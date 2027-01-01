@@ -220,7 +220,7 @@ function pageClient(state: "open" | "asleep", watch: BrowserWatchState) {
   } as unknown as HostClient;
   const pictures = scriptedPictures();
   registerMediaPictureSource(client, pictures.source);
-  return { client, pictures };
+  return { client, pictures, store };
 }
 
 async function render(client: HostClient) {
@@ -241,6 +241,35 @@ it("shows a sleeping tab's still, counted as a picture from before", async () =>
   expect(node.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
   expect(node.querySelector("canvas")).toBeNull();
   expect(node.querySelector(".viewfinder--still")).not.toBeNull();
+});
+
+it("shows each place's poster dimmed until its live frame arrives, from page to window", async () => {
+  const { client, store } = pageClient("open", { status: "live", admitted: true, error: null });
+  vi.spyOn(client, "readBrowserTabStill").mockResolvedValue({ still: null });
+  const pictures = viewerPictures();
+  registerMediaPictureSource(client, pictures.source);
+  const node = await render(client);
+  const showPicture = async (kind: "page" | "window") => {
+    const canvas = node.querySelector("canvas")!;
+    expect(node.querySelector(".viewfinder__glyph")).not.toBeNull();
+    await act(async () => pictures.poster());
+    expect.soft(node.querySelector(".viewfinder--still canvas"), kind).toBe(canvas);
+    expect.soft(node.querySelector(".viewfinder__glyph"), kind).toBeNull();
+    const hidden = ".viewfinder__canvas--empty, .place-canvas--hidden, .place-picture--gone";
+    expect.soft(canvas.closest(hidden), kind).toBeNull();
+    expect(canvas.hasAttribute("data-point-frame")).toBe(false);
+
+    await act(async () => pictures.draw({ width: 1280, height: 800, geometryRevision: 1 }));
+    expect(node.querySelector("canvas")).toBe(canvas);
+    expect(node.querySelector(".viewfinder--still")).toBeNull();
+    expect(canvas.hasAttribute("data-point-frame")).toBe(true);
+    return canvas;
+  };
+
+  const page = await showPicture("page");
+  await act(async () => store.accept(entry("2", "window-1", null)));
+  expect(page.isConnected).toBe(false);
+  await showPicture("window");
 });
 
 it("draws the live picture at full strength and dims it once it is stale", async () => {

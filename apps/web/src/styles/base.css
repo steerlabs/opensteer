@@ -950,10 +950,10 @@ svg.icon {
     height: var(--touch-target);
   }
 
-  input:not(.switch, [type="checkbox"], [type="radio"]),
+  :root input:not(.switch, [type="checkbox"], [type="radio"]),
   textarea:not(.remote-keyboard-input, .browser-keyboard-input, .phone-display__keyboard),
   .composer-editor > .composer-editor__field,
-  select {
+  :root select {
     min-height: var(--touch-target);
     /* Below 16px, mobile Safari zooms the page to the field. */
     font-size: var(--text-input);

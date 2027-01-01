@@ -15,19 +15,33 @@ export function useWebAnswer(request: RequestView, detail?: string) {
 }
 
 export function useAnswerEvents({ ref, begin, end }: AnswerPlace) {
-  // Some browsers still send click as a MouseEvent without the pointer ID.
-  const released = useRef<number | null>(null);
+  const released = useRef<{ id: number; touch: boolean; row: EventTarget } | null>(null);
   return {
     ref,
-    onPointerDownCapture: (event: PointerEvent) => begin(`pointer:${event.pointerId}`),
+    onPointerDownCapture: (event: PointerEvent) => {
+      released.current = null;
+      begin(`pointer:${event.pointerId}`);
+    },
     onPointerCancelCapture: (event: PointerEvent) => end(`pointer:${event.pointerId}`),
     onPointerUpCapture: (event: PointerEvent) => {
-      released.current = event.pointerId;
+      released.current = {
+        id: event.pointerId,
+        touch: event.pointerType === "touch",
+        row: event.currentTarget,
+      };
     },
     onClickCapture: (event: MouseEvent) => {
       const click = event.nativeEvent;
-      const id = "pointerId" in click ? Number(click.pointerId) : released.current;
+      const up = released.current;
       released.current = null;
+      // WebKit can follow a touch release with a mouse click carrying the mouse's ID.
+      // Check the original touch's start time, as for a click without a pointer ID.
+      const fromTouch =
+        up?.touch &&
+        up.row === event.currentTarget &&
+        "pointerType" in click &&
+        click.pointerType === "mouse";
+      const id = "pointerId" in click && !fromTouch ? Number(click.pointerId) : (up?.id ?? null);
       const accepted = id === null ? undefined : end(`pointer:${id}`);
       // Keyboard and assistive clicks can arrive without a pointer press.
       if (accepted === false || (accepted === undefined && click.detail > 0)) {

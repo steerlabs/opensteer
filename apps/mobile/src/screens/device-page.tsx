@@ -6,6 +6,7 @@ import {
   deviceBrowser,
   deviceBrowserDetail,
   deviceStoppedLabel,
+  deviceTrafficNotice,
   deviceWords,
   mainComputerChangeCommand,
   mainComputerWords,
@@ -13,6 +14,7 @@ import {
   runAgentsHere,
   serverHomeFacts,
   setKeepAwake,
+  shouldOfferDeviceApps,
 } from "@opensteer/client/computers";
 import {
   computerUseSessionTitle,
@@ -144,6 +146,7 @@ function DevicePage(props: {
   });
   const homeKind = home.kind.kind;
   const machines = useHostSelector(props.hostClient, selectMachines);
+  const offerApps = useHostSelector(props.hostClient, shouldOfferDeviceApps);
   const environments = useHostSelector(props.hostClient, selectEnvironments);
   useHostSelector(props.hostClient, selectMainComputer);
   const machinesLoaded = useHostSelector(props.hostClient, selectMachinesLoaded);
@@ -262,7 +265,7 @@ function DevicePage(props: {
                   : "Setup has not finished",
                 ...(temporaryDetail ? { detail: deviceWords("devices.temporary.badge") } : {}),
               },
-              ...(ownPending
+              ...(ownPending && offerApps
                 ? [
                     {
                       key: "resume",
@@ -358,7 +361,14 @@ function DevicePage(props: {
             .filter(Boolean)
             .join(" · "));
   const status = thisDevice ? `${deviceWords("devices.tag.thisDevice")} · ${state}` : state;
-  const nameFooter = [status, temporaryDetail].filter(Boolean).join("\n");
+  const traffic = live ? deviceTrafficNotice(machine, { home: home.kind, environments }) : null;
+  const nameFooter = [
+    traffic && !isHome(machine) ? traffic : status,
+    !home.kind.personalComputer && isHome(machine) && traffic,
+    temporaryDetail,
+  ]
+    .filter(Boolean)
+    .join("\n");
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const notificationsFooter =
     push.status === "permission-denied"
@@ -372,7 +382,14 @@ function DevicePage(props: {
   /** Why the device can't do what it should right now, and what brings it back. */
   function attention(): NativeSettingsRow | null {
     // A phone's own section says what stops its screen control, so the page says it once.
-    if (!live || machine === null || machine.refused || screen !== null || isHome(machine))
+    if (
+      !live ||
+      traffic ||
+      machine === null ||
+      machine.refused ||
+      screen !== null ||
+      isHome(machine)
+    )
       return null;
     const asleep = deviceAsleepDetail(machine);
     return asleep === null
@@ -384,7 +401,7 @@ function DevicePage(props: {
    * Every phone's screen control, on both platforms: where it stands or how to set it up, and Open.
    */
   function screenSection(): NativeSettingsSection | null {
-    if (!live || machine === null || screen === null) return null;
+    if (!live || machine === null || screen === null || (!screen.on && !offerApps)) return null;
     const setup = screenMac === null ? null : phoneScreenSetupLine(machine);
     const rows: NativeSettingsRow[] = [
       {
@@ -708,13 +725,20 @@ function DevicePage(props: {
   const flagged = attention();
   const switching = runAgentsHere(props.hostClient.getSnapshot(), machine.id, home.computer);
   const agentsHere = runAgentsHereSection(switching, signIns, (target) => {
-    const start = () =>
+    const start = () => {
+      // The native confirmation can outlive the row that opened it.
+      const latest = runAgentsHere(props.hostClient.getSnapshot(), target.deviceId, home.computer);
+      if (!latest || latest.line !== null) {
+        Alert.alert("You can’t switch to this computer right now.");
+        return;
+      }
       run(() =>
         props.hostClient
-          .dispatch(mainComputerChangeCommand(target))
+          .dispatch(mainComputerChangeCommand(latest.target))
           // Its row in Devices goes on from here.
           .then(() => navigation.goBack()),
       );
+    };
     const question = switching?.question;
     if (!question) start();
     else
