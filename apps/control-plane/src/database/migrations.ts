@@ -1,7 +1,5 @@
-import {
-  browserSignupSql,
-  cleanBrowserSignup,
-} from "../cloud-computers/browser-signup-migration.js";
+import { cleanBrowserSignup } from "../cloud-computers/browser-signup-cleanup.js";
+import { browserSignupSql } from "../cloud-computers/browser-signup-migration.js";
 import {
   computerAccessBeforeUpgradeMigration,
   computerAccessBeforeUpgradeMigrationName,

@@ -246,7 +246,7 @@ describe("browser portal at phone width", () => {
     await page.waitForURL(`${origin}/stop`);
     await assertFitsPhone("result");
     const resultText = (await page.locator("body").textContent()) ?? "";
-    expect(resultText).toContain("Their windows are closed");
+    expect(resultText).toContain("Their windows may still be open.");
     expect(resultText).toContain("still running, we keep asking");
     if (outDir)
       await page.screenshot({ path: join(outDir, "stop-result-phone.png"), fullPage: true });

@@ -88,7 +88,6 @@ import { cloudComputerFixture, integration } from "./cloud-computers.test-suppor
 integration("Cloud Computer Account service", () => {
   const fixture = cloudComputerFixture();
   const {
-    auth,
     billingAttention,
     boot,
     bootable,
@@ -2244,7 +2243,9 @@ integration("Cloud Computer Account service", () => {
     });
     await other.api.signJWT({ body: { payload: { sub: "other-fixture" } } });
     await resetManagedCloudTables(database);
-    const { token } = await auth.api.signJWT({ body: { payload: { sub: "current-fixture" } } });
+    const { token } = await fixture.auth.api.signJWT({
+      body: { payload: { sub: "current-fixture" } },
+    });
     const jwks = createLocalJWKSet((await http({ method: "GET", url: "/api/auth/jwks" })).json());
     await expect(jwtVerify(token, jwks, { issuer: publicOrigin.origin })).resolves.toMatchObject({
       payload: { sub: "current-fixture" },
@@ -2395,16 +2396,17 @@ integration("Cloud Computer Account service", () => {
   });
 
   describe("one Opensteer per Account", () => {
-    const personal = new PersonalRemoteAccountService({
-      auth,
-      database,
-      issuer: publicOrigin,
-      operationCipher: new PersonalAccountLinkOperationCipher(
-        Buffer.alloc(32, 11).toString("base64url"),
-      ),
-    });
+    const personal = () =>
+      new PersonalRemoteAccountService({
+        auth: fixture.auth,
+        database,
+        issuer: publicOrigin,
+        operationCipher: new PersonalAccountLinkOperationCipher(
+          Buffer.alloc(32, 11).toString("base64url"),
+        ),
+      });
     /** A Mac's Home asks to become this Account's Opensteer. */
-    const linkMac = (accountId: ControlPlaneAccountId, via = personal) => {
+    const linkMac = (accountId: ControlPlaneAccountId, via = personal()) => {
       const keys = generateKeyPairSync("ed25519");
       const authority = PersonalHostAccountAuthoritySchema.parse({
         canonicalOrigin: "http://127.0.0.1:4310",
@@ -2545,7 +2547,7 @@ integration("Cloud Computer Account service", () => {
       // and neither ordering can ever admit a second Opensteer.
       const pause = new PauseAfterFirstDeploymentCount();
       const paused = new PersonalRemoteAccountService({
-        auth,
+        auth: fixture.auth,
         database: database.withPlugin(pause),
         issuer: publicOrigin,
         operationCipher: new PersonalAccountLinkOperationCipher(

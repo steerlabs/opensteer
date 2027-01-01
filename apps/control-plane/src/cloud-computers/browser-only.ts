@@ -17,7 +17,7 @@ import {
   publicDeploymentPrefix,
 } from "./browser-fleet.js";
 import { z } from "zod";
-import { cleanBrowserSignup } from "./browser-signup-migration.js";
+import { cleanBrowserSignup } from "./browser-signup-cleanup.js";
 import { issueCloudBrowser, type CloudBrowsers } from "./cloud-browser.js";
 import { givenBilling, isGiven } from "./given.js";
 
@@ -157,7 +157,7 @@ const stillWaits = (door: What) => sql<boolean>`not exists (
     and (c.created_at >= admissions.waiting_since or (c.deletion_requested_at is null
       and (c.browser_only or c.tombstoned_at is null))))`;
 /** Invited, in time and not in yet. */
-const invited = (person: Person | undefined, now: Date) =>
+const invited = (person: Pick<Person, "invitedUntil" | "enteredAt"> | undefined, now: Date) =>
   !!person?.invitedUntil && !person.enteredAt && person.invitedUntil > now;
 
 type Browsers = Pick<
@@ -214,12 +214,39 @@ export class BrowserOnly {
     perHour: number,
     terms: string,
     dropWaiting?: number,
+    legacy?: string,
   ) {
     if (places > 0 && !this.#browsers.hasPublicFleet)
       throw conflict("The public browser service is not configured");
     return this.#db.transaction().execute(async (tx) => {
       await this.#bound(tx);
+      await this.#settings(tx, true);
       const settings = await this.#publicSettings(tx, true);
+      if (settings.publicOpen === null) {
+        await lockBrowserWaitingList(tx);
+        const now = this.#now();
+        const rows = await tx
+          .selectFrom("admissions")
+          .where("what", "=", what)
+          .where((eb) => eb.or([eb("waitingSince", "is not", null), eb("invitedUntil", ">", now)]))
+          .select(["waitingSince", "invitedUntil", "enteredAt"])
+          .select(stillWaits(what).as("stillWaits"))
+          .forNoKeyUpdate()
+          .execute();
+        let invitations = 0;
+        let waiting = 0;
+        for (const row of rows) {
+          if (invited(row, now)) invitations++;
+          else if (row.waitingSince && row.stillWaits) waiting++;
+        }
+        const counts = `${invitations},${waiting}`;
+        if ((legacy ?? "0,0") !== counts)
+          throw conflict(
+            `First signup will end ${invitations} open invitation(s) and remove ${waiting} from the old waiting list. Check both counts before confirming with --drop-legacy=${counts}.`,
+          );
+      } else if (legacy !== undefined) {
+        throw conflict("Signup is already configured. Omit --drop-legacy.");
+      }
       if (settings.terms !== terms) {
         const previous = tx.deleteFrom("browserSignupLine").where("terms", "!=", terms);
         const { n } = await tx

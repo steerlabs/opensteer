@@ -1,6 +1,3 @@
-import type { Kysely } from "kysely";
-import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
-
 /** Kept separate so the previous Account can run its strict Kysely migrator on restart.
  * This step owns no foreign key or lock on a pre-existing application table. */
 export const browserSignupSql = `DO $signup$
@@ -65,19 +62,3 @@ BEGIN
 END
 $signup$;
 `;
-
-/** Earlier releases can delete an account without seeing these two tables. */
-export async function cleanBrowserSignup(db: Kysely<ControlPlaneDatabaseSchema>) {
-  for (const table of ["browserSignupLine", "browserStopActors"] as const) {
-    await db
-      .deleteFrom(table)
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb.selectFrom("users").select("id").whereRef("users.id", "=", `${table}.accountId`),
-          ),
-        ),
-      )
-      .execute();
-  }
-}

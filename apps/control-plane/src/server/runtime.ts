@@ -78,6 +78,14 @@ export interface ControlPlaneDependencies {
   readonly hostedAppsBridge?: HostedAppsPublishingBridge;
 }
 
+export function hasBrowserController(workspaces?: WorkspaceProvider) {
+  return (
+    typeof workspaces?.browserController === "function" ||
+    typeof workspaces?.secondBrowserController === "function" ||
+    typeof workspaces?.publicBrowserController === "function"
+  );
+}
+
 export async function startControlPlane(
   config: ControlPlaneConfig,
   dependencies: ControlPlaneDependencies = {},
@@ -337,7 +345,7 @@ export async function startControlPlane(
                     (await auth.api.signJWT({ body: { payload: claims } })).token,
                 }),
                 kickBilling: () => runBilling(),
-                ...(config.browserApps && workspaces?.browserController
+                ...(config.browserApps && hasBrowserController(workspaces)
                   ? { browserApps: { apps: config.browserApps, database } }
                   : {}),
                 stripeWebhookSecret: cloud.stripeWebhookSecret,
@@ -464,17 +472,18 @@ export async function startControlPlane(
     runBilling();
 
     let browserPass: Promise<void> | undefined;
-    const browserTimer = cloudComputers?.workspaces?.browserController
-      ? setInterval(() => {
-          const report = () => server.log.error("Browser erasure or sign-out pending");
-          browserPass ??= cloudComputers.browsers
-            .poll(report)
-            .catch(report)
-            .finally(() => {
-              browserPass = undefined;
-            });
-        }, 1000)
-      : undefined;
+    const browserTimer =
+      cloudComputers && hasBrowserController(cloudComputers.workspaces)
+        ? setInterval(() => {
+            const report = () => server.log.error("Browser erasure or sign-out pending");
+            browserPass ??= cloudComputers.browsers
+              .poll(report)
+              .catch(report)
+              .finally(() => {
+                browserPass = undefined;
+              });
+          }, 1000)
+        : undefined;
     browserTimer?.unref();
     let backupPass: Promise<void> | undefined;
     const backupError = () =>
