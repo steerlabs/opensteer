@@ -77,36 +77,28 @@ function sameTaskMarkProps(
   );
 }
 
-/** A stable trailing slot; unread does not change a task's lifecycle. */
+/**
+ * A stable trailing slot; unread does not change a task's lifecycle. `inWords`, in a list with the
+ * room, says what is out of the ordinary: that it is your turn, or that it stopped. Work under way
+ * is the ordinary, and is the ring everywhere.
+ */
 export function TaskState({
   state,
-  sidebar = false,
+  inWords = false,
   failureSeen = false,
   unread = false,
 }: {
   readonly state: TaskTone;
-  readonly sidebar?: boolean;
+  readonly inWords?: boolean;
   readonly failureSeen?: boolean | undefined;
   readonly unread?: boolean;
 }) {
-  // The list stays still while the ring in the open conversation turns.
   return (
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
-        sidebar ? (
-          <svg className="task-state__activity" viewBox="0 0 12 12">
-            <path
-              d="M2 4v4M6 1v10M10 3v6"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
-        ) : (
-          <WorkingRing />
-        )
+        <WorkingRing />
       ) : state === "asking" ? (
-        sidebar ? (
+        inWords ? (
           "Your turn"
         ) : (
           <span className="task-state__dot" />
@@ -131,7 +123,7 @@ export function TaskState({
             strokeWidth="1.7"
           />
         </svg>
-      ) : state === "stopped" && sidebar ? (
+      ) : state === "stopped" && inWords ? (
         <>Stopped{unread ? <span className="task-row__unread" /> : null}</>
       ) : unread ? (
         <span className="task-row__unread" />

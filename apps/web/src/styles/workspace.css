@@ -967,11 +967,6 @@
   width: 12px;
   height: 12px;
 }
-.task-state__activity {
-  width: 12px;
-  height: 12px;
-  color: var(--ember);
-}
 .side-task[data-thread-id] .task-state--asking {
   color: var(--amber);
 }
@@ -2185,6 +2180,11 @@
   margin-top: 1px;
 }
 
+/* In the row's middle, where its action stands. */
+.side-task.has-line .task-state {
+  align-self: center;
+}
+
 /* In a chat's row: when something was last said, or that it is typing, ending where every row's
    state does. */
 .side-chat__time,
@@ -2320,10 +2320,25 @@
   transition-property: opacity;
 }
 
-:is(.side-task, .side-tab, .side-group):is(:hover, :focus-within) .side-row-action {
+:is(.side-tab, .side-group):is(:hover, :focus-within) .side-row-action,
+.side-task:is(:hover, :has(:focus-visible)) .side-row-action {
   width: var(--row-action-size);
   margin-right: var(--space-4);
   opacity: 1;
+}
+
+/* A task's state and its action have one place at the row's end, and only one of them stands in it:
+   side by side, a check beside a ring reads as done and at work. The state keeps its room, so the
+   name stays put. A click leaves focus on the row, which is why only visible focus counts. */
+@media (hover: hover) {
+  .side-task__main:has(.task-state:not(:empty)) + .side-row-action {
+    position: absolute;
+    inset-inline-end: 0;
+  }
+
+  .side-task:is(:hover, :has(:focus-visible)):has(> .side-row-action) .task-state {
+    opacity: 0;
+  }
 }
 
 @media (hover: none) {
