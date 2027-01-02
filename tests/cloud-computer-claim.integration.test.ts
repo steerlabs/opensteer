@@ -275,7 +275,7 @@ const stripe = {
     throw new Error("Unexpected invoice");
   },
   voidInvoice: async () => "void" as const,
-  voidOpenInvoices: async () => undefined,
+  voidOpenInvoices: async () => [],
   cancelAtPeriodEnd: async () => undefined,
   refundCheckout: async () => true,
   deleteIdleCustomer: async () => true,

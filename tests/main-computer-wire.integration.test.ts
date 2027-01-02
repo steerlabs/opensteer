@@ -148,7 +148,7 @@ const unusedStripe: StripeBilling = {
     throw new Error("Unexpected invoice");
   },
   voidInvoice: async () => "void" as const,
-  voidOpenInvoices: async () => undefined,
+  voidOpenInvoices: async () => [],
   cancelAtPeriodEnd: async () => undefined,
   refundCheckout: async () => false,
   deleteIdleCustomer: async () => true,

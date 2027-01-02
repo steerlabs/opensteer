@@ -1,3 +1,4 @@
+import { TestSubscriptions } from "./stripe.test-support.js";
 import { resetManagedCloudTables } from "./reset.test-support.js";
 import { testBackupVault } from "./backup-erasure.test-support.js";
 import {
@@ -143,7 +144,7 @@ export function cloudComputerFixture(
     maxConnections: options.maxConnections ?? 4,
   });
   const other = createControlPlaneDatabase({ connectionString: url!, maxConnections: 1 });
-  const subscriptions = new Map<string, StripeSubscription>();
+  const subscriptions = new TestSubscriptions();
   const byRequest = new Map<string, string>();
   const checkout = vi.fn<StripeBilling["checkout"]>(async (input) => {
     const id = byRequest.get(input.requestId);
@@ -170,12 +171,7 @@ export function cloudComputerFixture(
     keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
-    cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
-    invoice: vi.fn<StripeBilling["invoice"]>(async () => {
-      throw new Error("Unexpected invoice");
-    }),
-    voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
-    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
+    ...subscriptions.billing(),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
       subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
     }),
@@ -499,6 +495,7 @@ export function cloudComputerFixture(
   beforeEach(async () => {
     await cloud.browsers.shutdown();
     await resetManagedCloudTables(database);
+    subscriptions.clear();
     await database
       .deleteFrom("deployments")
       .where("id", "=", DeploymentIdSchema.parse(identity.deploymentId))
@@ -635,7 +632,12 @@ export function cloudComputerFixture(
       id: subscription,
       customer,
       status: "active",
-      latest_invoice: { status: "paid", attempt_count: 1 },
+      latest_invoice: {
+        id: `in_${key}`,
+        status: "paid",
+        billing_reason: "subscription_create",
+        attempt_count: 1,
+      },
       metadata,
       items: {
         has_more: false,

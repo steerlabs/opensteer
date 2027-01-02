@@ -231,6 +231,7 @@ const billingInvoice = z.object({
   last_finalization_error: z.object({}).nullish(),
   hosted_invoice_url: z.url({ protocol: /^https$/u }).nullish(),
 });
+export type StripeInvoice = z.infer<typeof billingInvoice>;
 const stripeSubscription = z.object({
   cancellation_details: z.object({ reason: z.string().nullish() }).nullish(),
   status_details: z
@@ -676,31 +677,40 @@ export class CloudComputerStripe {
   }
 
   /** Cancel stops automatic collection but leaves finalized invoices payable. */
-  async voidOpenInvoices(id: string): Promise<void> {
-    const query = new URLSearchParams({
-      subscription: subscriptionId.parse(id),
-      status: "open",
-      limit: "100",
-    });
-    const page = z.object({
-      has_more: z.boolean(),
-      data: z.array(
-        z.object({
-          id: stripeToken("in"),
-          status: z.literal("open"),
-          parent: z.object({ subscription_details: z.object({ subscription: z.literal(id) }) }),
-        }),
-      ),
-    });
-    for (;;) {
-      const invoices = await this.#request(`invoices?${query}`, page);
-      for (const invoice of invoices.data) await this.voidInvoice(invoice.id);
-      if (!invoices.has_more) return;
-      const last = invoices.data.at(-1);
-      if (!last || last.id === query.get("starting_after"))
-        throw new ControlPlaneError("unavailable", "Stripe invoice pagination was incomplete");
-      query.set("starting_after", last.id);
+  async voidOpenInvoices(id: string): Promise<StripeInvoice[]> {
+    const paid: StripeInvoice[] = [];
+    // Uncollectible invoices can still be paid. Never void an invoice from
+    // another subscription, even if the same customer owns both.
+    for (const status of ["open", "uncollectible"] as const) {
+      const query = new URLSearchParams({
+        subscription: subscriptionId.parse(id),
+        status,
+        limit: "100",
+      });
+      const page = z.object({
+        has_more: z.boolean(),
+        data: z.array(
+          z.object({
+            id: stripeToken("in"),
+            status: z.literal(status),
+            parent: z.object({ subscription_details: z.object({ subscription: z.literal(id) }) }),
+          }),
+        ),
+      });
+      for (;;) {
+        const invoices = await this.#request(`invoices?${query}`, page);
+        for (const invoice of invoices.data) {
+          if ((await this.voidInvoice(invoice.id)) === "paid")
+            paid.push(await this.invoice(invoice.id));
+        }
+        if (!invoices.has_more) break;
+        const last = invoices.data.at(-1);
+        if (!last || last.id === query.get("starting_after"))
+          throw new ControlPlaneError("unavailable", "Stripe invoice pagination was incomplete");
+        query.set("starting_after", last.id);
+      }
     }
+    return paid;
   }
 
   async cancel(id: string): Promise<void> {

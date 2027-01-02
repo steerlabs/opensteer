@@ -30,7 +30,8 @@ BEGIN
   CREATE TABLE public.billing_settings (
     product text PRIMARY KEY CHECK (product IN ('browser', 'computer')),
     sales_stopped boolean NOT NULL DEFAULT false,
-    grace_days integer NOT NULL DEFAULT 7 CHECK (grace_days BETWEEN 0 AND 365),
+    -- Leave room before the next monthly invoice, even in the shortest month.
+    grace_days integer NOT NULL DEFAULT 7 CHECK (grace_days BETWEEN 0 AND 20),
     tries_per_hour integer NOT NULL DEFAULT 5 CHECK (tries_per_hour > 0),
     tries_per_day integer NOT NULL DEFAULT 10 CHECK (tries_per_day > 0)
   );

@@ -309,6 +309,17 @@ it("voids only the specified subscription's open invoices across pages", async (
     const subscription = "sub_old";
     if (url.pathname === "/v1/invoices") {
       expect(url.searchParams.get("subscription")).toBe(subscription);
+      if (url.searchParams.get("status") === "uncollectible")
+        return Response.json({
+          has_more: false,
+          data: [
+            {
+              id: "in_forgone",
+              status: "uncollectible",
+              parent: { subscription_details: { subscription } },
+            },
+          ],
+        });
       expect(url.searchParams.get("status")).toBe("open");
       const more = !url.searchParams.has("starting_after");
       if (!more) expect(url.searchParams.get("starting_after")).toBe("in_first");
@@ -327,18 +338,24 @@ it("voids only the specified subscription's open invoices across pages", async (
     if (url.pathname.endsWith("/in_first/void"))
       return Response.json({ id: "in_first", status: "void" });
     if (url.pathname.endsWith("/in_second/void")) return new Response(null, { status: 400 });
-    return Response.json({ id: "in_second", status: "paid" });
+    if (url.pathname.endsWith("/in_forgone/void"))
+      return Response.json({ id: "in_forgone", status: "void" });
+    return Response.json({ id: "in_second", status: "paid", attempt_count: 2 });
   });
   try {
     const stripe = new CloudComputerStripe({
       key,
       returnUrl: new URL("https://account.example.test"),
     });
-    await stripe.voidOpenInvoices("sub_old");
+    expect(await stripe.voidOpenInvoices("sub_old")).toEqual([
+      { id: "in_second", status: "paid", attempt_count: 2 },
+    ]);
     expect(calls).toEqual([
       "POST /v1/invoices/in_first/void",
       "POST /v1/invoices/in_second/void",
       "GET /v1/invoices/in_second",
+      "GET /v1/invoices/in_second",
+      "POST /v1/invoices/in_forgone/void",
     ]);
     provider.mockResolvedValueOnce(
       Response.json({
@@ -353,7 +370,43 @@ it("voids only the specified subscription's open invoices across pages", async (
       }),
     );
     await expect(stripe.voidOpenInvoices("sub_old")).rejects.toThrow();
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(5);
+  } finally {
+    provider.mockRestore();
+  }
+});
+
+it("requests period-end cancellation and checks the invoice identity and paid period", async () => {
+  const stripe = new CloudComputerStripe({
+    key,
+    returnUrl: new URL("https://account.example.test"),
+  });
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/subscriptions/sub_old") {
+      expect(options?.method).toBe("POST");
+      expect(String(options?.body)).toBe("cancel_at_period_end=true&proration_behavior=none");
+      return Response.json({ id: "sub_old", cancel_at_period_end: true });
+    }
+    expect(path).toBe("/v1/invoices/in_paid");
+    return Response.json({
+      id: "in_paid",
+      status: "paid",
+      attempt_count: 2,
+      lines: {
+        data: [{ parent: { type: "subscription_item_details" }, period: { end: 1800000000 } }],
+      },
+    });
+  });
+  try {
+    await stripe.cancelAtPeriodEnd("sub_old");
+    expect((await stripe.invoice("in_paid")).lines?.data[0]?.period.end).toBe(1800000000);
+    provider.mockResolvedValueOnce(
+      Response.json({ id: "in_other", status: "paid", attempt_count: 2 }),
+    );
+    await expect(stripe.invoice("in_paid")).rejects.toThrow();
+    provider.mockResolvedValueOnce(Response.json({ id: "sub_old", cancel_at_period_end: false }));
+    await expect(stripe.cancelAtPeriodEnd("sub_old")).rejects.toThrow();
   } finally {
     provider.mockRestore();
   }

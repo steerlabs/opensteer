@@ -145,7 +145,7 @@ integration("owner /stop page for cloud browsers", () => {
       throw new Error("Unexpected invoice");
     }),
     voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
-    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
+    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => []),
     cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
   } satisfies StripeBilling;
 

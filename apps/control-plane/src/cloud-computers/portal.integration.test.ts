@@ -1,3 +1,4 @@
+import { TestSubscriptions } from "./stripe.test-support.js";
 import { resetManagedCloudTables } from "./reset.test-support.js";
 import { testBackupVault } from "./backup-erasure.test-support.js";
 import { createHmac, randomUUID } from "node:crypto";
@@ -33,7 +34,7 @@ import { loadCloudComputerConfig } from "./config.js";
 import { givenBilling } from "./given.js";
 import { cloudComputerPreparingRefreshSeconds } from "./portal-routes.js";
 import { CloudComputerStore } from "./store.js";
-import type { StripeBilling, StripeSubscription } from "./stripe.js";
+import type { StripeBilling } from "./stripe.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
 const answer = vi.hoisted(() => vi.fn<typeof fetch>());
@@ -81,7 +82,7 @@ const config = loadCloudComputerConfig({
 
 integration("Cloud Computer website pages", () => {
   const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
-  const subscriptions = new Map<string, StripeSubscription>();
+  const subscriptions = new TestSubscriptions();
   const stripe = {
     checkout: vi.fn<StripeBilling["checkout"]>(async (input) => ({
       id: `cs_test_${input.requestId.replaceAll("-", "")}`,
@@ -105,12 +106,7 @@ integration("Cloud Computer website pages", () => {
     keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
-    cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
-    invoice: vi.fn<StripeBilling["invoice"]>(async () => {
-      throw new Error("Unexpected invoice");
-    }),
-    voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
-    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
+    ...subscriptions.billing(),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
       subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
     }),
@@ -206,6 +202,7 @@ integration("Cloud Computer website pages", () => {
   beforeEach(async () => {
     answer.mockReset().mockImplementation(async () => Response.json({ ok: true }));
     await resetManagedCloudTables(database);
+    subscriptions.clear();
     for (const mock of Object.values(stripe)) mock.mockClear();
     workspaces.clear();
     change.mockClear();
@@ -500,7 +497,16 @@ integration("Cloud Computer website pages", () => {
     await heardHome(computer!.id, person.id);
     const id = `sub_${request.replaceAll("-", "")}`;
     const current = subscriptions.get(id)!;
-    subscriptions.set(id, { ...current, status: "past_due" });
+    subscriptions.set(id, {
+      ...current,
+      status: "past_due",
+      latest_invoice: {
+        id: "in_due",
+        status: "open",
+        attempt_count: 1,
+        billing_reason: "subscription_cycle",
+      },
+    });
     const pass = () =>
       cloud.reconcileBilling((error) => {
         throw error;
@@ -510,7 +516,15 @@ integration("Cloud Computer website pages", () => {
     expect(warning.body).toContain('href="/?continue">Continue');
     expect(warning.body).toContain("Confirm cancellation");
     expect((await page("/?continue", person)).body).not.toContain('href="/?continue"');
-    subscriptions.set(id, current);
+    subscriptions.set(id, {
+      ...current,
+      latest_invoice: {
+        id: "in_due",
+        status: "paid",
+        attempt_count: 2,
+        billing_reason: "subscription_cycle",
+      },
+    });
     await pass();
     for (const path of ["/", "/account", "/cloud-computer"])
       expect((await page(path, person)).body).not.toContain("renewal payment failed");
@@ -544,7 +558,16 @@ integration("Cloud Computer website pages", () => {
     await complete(person.id, request);
     const id = `sub_${request.replaceAll("-", "")}`;
     const current = subscriptions.get(id)!;
-    subscriptions.set(id, { ...current, status: "past_due" });
+    subscriptions.set(id, {
+      ...current,
+      status: "past_due",
+      latest_invoice: {
+        id: "in_due",
+        status: "open",
+        attempt_count: 1,
+        billing_reason: "subscription_cycle",
+      },
+    });
     const pass = () =>
       cloud.reconcileBilling((error) => {
         throw error;
@@ -1332,7 +1355,12 @@ integration("Cloud Computer website pages", () => {
       id: subscription,
       customer,
       status: "active",
-      latest_invoice: { status: "paid", attempt_count: 1 },
+      latest_invoice: {
+        id: `in_${key}`,
+        status: "paid",
+        billing_reason: "subscription_create",
+        attempt_count: 1,
+      },
       metadata,
       items: {
         has_more: false,

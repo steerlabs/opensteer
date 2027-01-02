@@ -14,7 +14,16 @@ integration("the billing pass", () => {
   };
   /** What Stripe says from now on. It sends no event. */
   const says = (order: Bought["order"], status: StripeSubscription["status"]) =>
-    subscriptions.set(order.subscription, { ...order.details, status });
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status,
+      latest_invoice:
+        status === "past_due"
+          ? { ...open, id: `in_${order.subscription}` }
+          : status === "active"
+            ? { ...open, id: `in_${order.subscription}`, status: "paid", attempt_count: 2 }
+            : order.details.latest_invoice,
+    });
   const set = (id: Bought["id"], values: { readonly deletionRequestedAt: Date }) =>
     database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
   const row = (id: Bought["id"]) =>
@@ -92,6 +101,10 @@ integration("the billing pass", () => {
     await cloud.reconcileBilling(failed);
     expect(await row(changed.id)).toMatchObject({ billingStatus: "canceled", state: "suspended" });
     expect(stripe.cancel).toHaveBeenCalledWith(changed.order.subscription);
+    expect(subscriptions.get(changed.order.subscription)?.latest_invoice).toMatchObject({
+      id: `in_${changed.order.subscription}`,
+      status: "void",
+    });
     const again = await buy(changed.account);
     expect(again.id).toBe(changed.id);
     expect(await row(changed.id)).toMatchObject({ billingGraceUntil: null, state: "active" });
@@ -118,6 +131,10 @@ integration("the billing pass", () => {
         await cloud.reconcileBilling(failed);
       }
       expect(stripe.cancel).not.toHaveBeenCalled();
+      expect(subscriptions.get(order.subscription)?.latest_invoice).toMatchObject({
+        id: `in_${order.subscription}`,
+        status: "paid",
+      });
       expect(await row(id)).toMatchObject({
         state: action === "suspend" ? "suspended" : "active",
         billingGraceUntil: null,
@@ -247,6 +264,16 @@ integration("the billing pass", () => {
     await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toMatchObject({
       code: "conflict",
     });
+  });
+
+  it("rejects grace long enough to approach the next monthly renewal", async () => {
+    await expect(
+      database
+        .updateTable("billingSettings")
+        .set({ graceDays: 21 })
+        .where("product", "=", "computer")
+        .execute(),
+    ).rejects.toMatchObject({ code: "23514" });
   });
 
   it("starts a full grace period on finding an older overdue row", async () => {
