@@ -97,7 +97,6 @@ integration("Cloud Computer website pages", () => {
       url: null,
       payment: undefined,
     })),
-    refundInvoice: vi.fn<StripeBilling["refundInvoice"]>(async () => true),
     refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
     deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => true),
     createCustomer: vi.fn<StripeBilling["createCustomer"]>(

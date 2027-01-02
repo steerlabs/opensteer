@@ -111,8 +111,15 @@ integration("the billing pass", () => {
       await cloud.reconcileBilling(failed);
       says(order, "active");
       await cloud.reconcileBilling(failed);
+      expect((await row(id)).state).toBe("suspended");
+      if (action === "operator-suspend") {
+        expect((await row(id)).billingGraceUntil).not.toBeNull();
+        await cloud.mutate(id, "operator-unsuspend");
+        await cloud.reconcileBilling(failed);
+      }
+      expect(stripe.cancel).not.toHaveBeenCalled();
       expect(await row(id)).toMatchObject({
-        state: "suspended",
+        state: action === "suspend" ? "suspended" : "active",
         billingGraceUntil: null,
         billingStatus: "active",
       });
@@ -186,6 +193,31 @@ integration("the billing pass", () => {
         billingLapsedAt: null,
       });
       expect(await cloud.show(id)).not.toHaveProperty("renewalFailed");
+    },
+  );
+
+  it.each(["operatorSuspension", "accountStopped"] as const)(
+    "leaves a failed renewal alone during %s",
+    async (stop) => {
+      const { id, account, deadline } = await failRenewal();
+      await database
+        .updateTable("cloudComputers")
+        .set({
+          state: "suspended",
+          ...(stop === "accountStopped"
+            ? { accountStopped: true }
+            : { operatorSuspension: "paused" }),
+        })
+        .where("id", "=", id)
+        .execute();
+      f.now = deadline;
+      await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toMatchObject({
+        code: "conflict",
+      });
+      await cloud.reconcileBilling(failed);
+      expect(stripe.cancel).not.toHaveBeenCalled();
+      expect(stripe.voidInvoice).not.toHaveBeenCalled();
+      expect(await row(id)).toMatchObject({ state: "suspended", billingGraceUntil: deadline });
     },
   );
 
@@ -357,28 +389,6 @@ integration("the billing pass", () => {
       state: "active",
       stripeSubscriptionId: next.order.subscription,
     });
-  });
-
-  it("refunds a failed invoice paid during an operator suspension, even after release", async () => {
-    const { id, order } = await failRenewal();
-    await cloud.mutate(id, "operator-suspend");
-    subscriptions.set(order.subscription, {
-      ...order.details,
-      latest_invoice: { ...open, status: "paid" },
-    });
-    stripe.refundInvoice.mockResolvedValueOnce(false);
-    await cloud.reconcileBilling(failed);
-    expect(stripe.refundInvoice).toHaveBeenCalledExactlyOnceWith(open.id);
-    expect(await row(id)).toMatchObject({
-      billingRefundInvoice: open.id,
-      state: "suspended",
-      billingStatus: "canceled",
-    });
-    await cloud.mutate(id, "operator-unsuspend");
-    await cloud.reconcileBilling(failed);
-    await cloud.reconcileBilling(failed);
-    expect(stripe.refundInvoice).toHaveBeenCalledTimes(2);
-    expect(await row(id)).toMatchObject({ billingRefundInvoice: null, state: "suspended" });
   });
 
   it("resumes an owner-suspended computer only when the owner buys again", async () => {

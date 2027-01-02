@@ -72,8 +72,6 @@ export interface CloudComputerTable {
   billingGraceUntil: Generated<Date | null>;
   /** Keep the failed invoice even when Stripe creates a later draft. */
   billingGraceInvoice: Generated<string | null>;
-  /** A renewal that was collected while suspended. Retry until refunded. */
-  billingRefundInvoice: Generated<string | null>;
   /** Paid service on a subscription Stripe already ended. */
   billingPaidUntil: Generated<Date | null>;
   /** Identifies the notice even if payment reached us just before the form did. */

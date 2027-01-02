@@ -150,7 +150,6 @@ const unusedStripe: StripeBilling = {
   voidInvoice: async () => "void" as const,
   voidOpenInvoices: async () => undefined,
   cancelAtPeriodEnd: async () => undefined,
-  refundInvoice: async () => true,
   refundCheckout: async () => false,
   deleteIdleCustomer: async () => true,
   createCustomer: async () => {

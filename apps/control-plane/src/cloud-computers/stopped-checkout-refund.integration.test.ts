@@ -172,6 +172,7 @@ integration(
       const checkout = () => f.cloud.checkout(account.id, renewal.requestId, true);
       await expect(checkout()).rejects.toMatchObject({ code: "forbidden" });
       await f.cloud.mutate(id, "operator-unsuspend");
+      await pass();
       await checkout();
       await f.cloud.mutate(id, "operator-suspend");
       await expect(checkout()).rejects.toMatchObject({ code: "forbidden" });

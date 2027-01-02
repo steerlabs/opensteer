@@ -277,7 +277,6 @@ const stripe = {
   voidInvoice: async () => "void" as const,
   voidOpenInvoices: async () => undefined,
   cancelAtPeriodEnd: async () => undefined,
-  refundInvoice: async () => true,
   refundCheckout: async () => true,
   deleteIdleCustomer: async () => true,
   createCustomer: async ({ accountId }) => `cus_${accountId.replaceAll("-", "")}`,

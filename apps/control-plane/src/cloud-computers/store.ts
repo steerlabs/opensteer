@@ -674,7 +674,7 @@ export class CloudComputerStore {
         .where("accountId", "=", accountId)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
-      if (existing?.operatorSuspension)
+      if (existing?.operatorSuspension || existing?.accountStopped)
         throw new ControlPlaneError("forbidden", "This Cloud Computer is suspended.", {
           reason: "cloud-computer-operator-suspended",
         });
@@ -1008,6 +1008,8 @@ export class CloudComputerStore {
       .where("accountId", "=", accountId)
       .where("id", "=", id)
       .where("billingLastGraceUntil", "=", until)
+      .where("operatorSuspension", "is", null)
+      .where("accountStopped", "=", false)
       .where((eb) =>
         eb.or([
           eb("billingGraceUntil", "=", until),
@@ -1212,6 +1214,7 @@ export class CloudComputerStore {
       if (
         existing?.deletionRequestedAt ||
         existing?.operatorSuspension ||
+        existing?.accountStopped ||
         (attempt.targetComputerId && existing?.id !== attempt.targetComputerId)
       ) {
         await refund();
@@ -1693,6 +1696,15 @@ export class CloudComputerStore {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!row || row.tombstonedAt) return;
+    // Leave billing alone during an operator stop. Deletion and moving away
+    // still end the subscription independently of renewal.
+    if (
+      (row.operatorSuspension || row.accountStopped) &&
+      !row.leftAt &&
+      !row.deletionRequestedAt &&
+      !isGiven(id)
+    )
+      return;
     const subscription = await this.#storedSubscription(row, ended);
     const billing = billingStatus(subscription);
     // Nobody pays for a computer Opensteer left. The row says so already.
@@ -1775,13 +1787,9 @@ export class CloudComputerStore {
     // to Stripe. The caller runs the second pass immediately after commit.
     const due = deadline && deadline <= now && !row.billingGraceUntil;
     const paidWhileStopped =
-      eligible &&
+      failed &&
       subscription.latest_invoice?.status === "paid" &&
-      ((failed && subscription.latest_invoice.billing_reason === "subscription_cycle") ||
-        (row.operatorSuspension &&
-          row.billingGraceInvoice &&
-          row.billingGraceInvoice === subscription.latest_invoice.id));
-    let billingRefundInvoice = row.billingRefundInvoice;
+      subscription.latest_invoice.billing_reason === "subscription_cycle";
     if (billingPaidUntil) {
       status = billingPaidUntil > now ? (samePlan ? "active" : "inactive") : "canceled";
     } else if (
@@ -1793,11 +1801,6 @@ export class CloudComputerStore {
       const result = await this.#finishRenewal(row, subscription, invoiceId, now);
       status = result.status === "active" && !samePlan ? "inactive" : result.status;
       billingPaidUntil = result.paidUntil;
-      if (result.refund) {
-        if (billingRefundInvoice && billingRefundInvoice !== result.refund)
-          throw new ControlPlaneError("unavailable", "An earlier renewal refund is still pending");
-        billingRefundInvoice = result.refund;
-      }
       billingGraceUntil = null;
     } else if (deadline) {
       status = samePlan ? "active" : "inactive";
@@ -1849,7 +1852,6 @@ export class CloudComputerStore {
         billingLastGraceUntil,
         billingGraceInvoice,
         billingPaidUntil,
-        billingRefundInvoice,
         billingCancelRequested: false,
         billingLapsedAt,
         renewsAt,
@@ -1867,7 +1869,7 @@ export class CloudComputerStore {
     subscription: StripeSubscription,
     invoiceId: string | null,
     now: Date,
-  ): Promise<{ status: BillingStatus; paidUntil: Date | null; refund?: string }> {
+  ): Promise<{ status: BillingStatus; paidUntil: Date | null }> {
     const stripe = this.#options.stripe;
     const id = subscription.id;
     let invoice =
@@ -1894,13 +1896,6 @@ export class CloudComputerStore {
         invoice.id === invoiceId ||
         invoice.billing_reason === "subscription_cycle")
     ) {
-      // Only the invoice known to have failed can be a late retry. An older
-      // successful payment on the subscription must never be refunded here.
-      if (row.operatorSuspension && invoice.id && invoice.id === row.billingGraceInvoice) {
-        if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
-        await stripe.voidOpenInvoices(id);
-        return { status: "canceled", paidUntil: null, refund: invoice.id };
-      }
       if (subscription.status === "active") {
         if (row.billingCancelRequested && !subscription.cancel_at_period_end)
           await stripe.cancelAtPeriodEnd(id);
@@ -2137,26 +2132,6 @@ export class CloudComputerStore {
           .execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId));
         if (due) await db.transaction().execute((tx) => this.#refreshSubscription(tx, due));
       });
-    // Refund after committing the cancellation. Lifting a suspension or losing
-    // the response cannot lose this invoice. Stripe checks prior refunds by payment.
-    const refunds = await db
-      .selectFrom("cloudComputers")
-      .select(["id", "billingRefundInvoice"])
-      .where("billingRefundInvoice", "is not", null)
-      .execute();
-    for (const { id, billingRefundInvoice: invoice } of refunds) {
-      if (!invoice) continue;
-      await run(async () => {
-        if (await this.#options.stripe.refundInvoice(invoice)) {
-          await db
-            .updateTable("cloudComputers")
-            .set({ billingRefundInvoice: null })
-            .where("id", "=", id)
-            .where("billingRefundInvoice", "=", invoice)
-            .execute();
-        }
-      });
-    }
     await run(() => this.browserOnly.sweep(db));
     await run(() => this.browserOnly.sweepSignup(db));
     await run(() => this.browserOnly.promote(db));

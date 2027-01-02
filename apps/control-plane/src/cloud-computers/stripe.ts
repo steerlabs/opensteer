@@ -516,11 +516,7 @@ export class CloudComputerStripe {
         )
       ).invoice;
     if (!invoice) throw new ControlPlaneError("unavailable", "Paid Stripe Checkout has no invoice");
-    return this.refundInvoice(invoice);
-  }
-
-  async refundInvoice(id: string): Promise<boolean> {
-    const query = new URLSearchParams({ invoice: stripeToken("in").parse(id), limit: "100" });
+    const query = new URLSearchParams({ invoice, limit: "100" });
     const payments = await this.#request(`invoice_payments?${query}`, invoicePayments);
     const paid = payments.data.filter((item) => item.status === "paid" && item.amount_paid > 0);
     if (payments.has_more || !paid.length)
@@ -772,7 +768,6 @@ export type StripeBilling = Pick<
   | "findCheckout"
   | "validateOffer"
   | "expireCheckout"
-  | "refundInvoice"
   | "refundCheckout"
   | "deleteIdleCustomer"
   | "createCustomer"
