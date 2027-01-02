@@ -169,8 +169,7 @@ export class Billing {
       .where("soldAt", "<", new Date(+this.#now() - 24 * hourMs))
       .orderBy("id")
       .execute();
-    for (const { id } of stale)
-      await db.deleteFrom("billingSales").where("id", "=", id).execute();
+    for (const { id } of stale) await db.deleteFrom("billingSales").where("id", "=", id).execute();
   }
 
   // ---- The customer ----

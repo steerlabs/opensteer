@@ -578,8 +578,7 @@ export class BrowserOnly {
         .where("accountId", "=", accountId)
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (previous?.terms === offer.terms && previous.identityId === identityId)
-        return true;
+      if (previous?.terms === offer.terms && previous.identityId === identityId) return true;
       if (previous) await this.#leave(tx, accountId);
       const ahead = await this.#lineFor(tx, offer.terms)
         .select("ticket")

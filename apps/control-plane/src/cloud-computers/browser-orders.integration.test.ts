@@ -189,9 +189,9 @@ integration("buying a browser", () => {
     };
   }
   const states = async () =>
-    (
-      await db.selectFrom("billingOrders").select("status").orderBy("createdAt").execute()
-    ).map(({ status }) => status);
+    (await db.selectFrom("billingOrders").select("status").orderBy("createdAt").execute()).map(
+      ({ status }) => status,
+    );
   const rowOf = (subscription: string) =>
     db
       .selectFrom("cloudComputers")
@@ -290,7 +290,9 @@ integration("buying a browser", () => {
   it("sells the last place once, before anybody sees a card page", async () => {
     await open(1);
     const [a, b] = [await person(), await person()];
-    const results = await Promise.all([a, b].map((p) => orders.buy(p.id, "google", consent, small)));
+    const results = await Promise.all(
+      [a, b].map((p) => orders.buy(p.id, "google", consent, small)),
+    );
     expect(results.filter((one) => "url" in one)).toHaveLength(1);
     expect(results.filter((one) => "refused" in one)).toEqual([{ refused: "full" }]);
     expect(pages.size).toBe(1);
@@ -471,10 +473,8 @@ integration("buying a browser", () => {
   it("gives the money back to an Account that is deleted while it pays, and keeps nothing", async () => {
     const p = await person();
     const { subscription } = pay(await p.buy());
-    await f.directory.deleteAccount(
-      p.id,
-      await f.directory.beginAccountDeletion(p.id),
-      (tx, id) => door.deleting(tx, id),
+    await f.directory.deleteAccount(p.id, await f.directory.beginAccountDeletion(p.id), (tx, id) =>
+      door.deleting(tx, id),
     );
     expect(await pass()).toEqual([]);
     expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(subscription);

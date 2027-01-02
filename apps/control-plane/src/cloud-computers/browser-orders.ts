@@ -434,8 +434,7 @@ export class BrowserOrders {
   async pass(db: Db, run: (action: () => Promise<unknown>) => Promise<void>) {
     for (const { requestId } of await this.#unsettled(db))
       await run(() => this.settle(requestId, { db }));
-    for (const id of await this.#door.paidSubscriptions(db))
-      await run(() => this.refresh(db, id));
+    for (const id of await this.#door.paidSubscriptions(db)) await run(() => this.refresh(db, id));
     // Nothing is kept of a deleted Account's orders once they are finished.
     await run(async () => {
       const stale = await db
