@@ -133,7 +133,12 @@ integration("owner /stop page for cloud browsers", () => {
       payment: undefined,
     })),
     refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
-    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => {}),
+    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => true),
+    createCustomer: vi.fn<StripeBilling["createCustomer"]>(
+      async ({ accountId }) => `cus_${accountId.replaceAll("-", "")}`,
+    ),
+    customerExists: vi.fn<StripeBilling["customerExists"]>(async () => true),
+    findCustomer: vi.fn<StripeBilling["findCustomer"]>(async () => undefined),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
   } satisfies StripeBilling;

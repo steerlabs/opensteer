@@ -11,11 +11,13 @@ export async function resetManagedCloudTables(database: Kysely<ControlPlaneDatab
       cloud_computer_egress_endpoints, cloud_browser_second_exits, cloud_computer_backup_namespaces,
       cloud_computer_backup_targets, cloud_computer_provisioner_lease,
       browser_pool_slots, browser_pool_hosts,
-      cloud_computers, cloud_computer_stripe_events, cloud_computer_checkouts, admissions, stopped_people
+      cloud_computers, cloud_computer_stripe_events, cloud_computer_checkouts, admissions, stopped_people, billing_customers
   `.execute(database);
   await sql`update browser_signup_settings set public_open = default, per_hour = default, places = default, terms = default`.execute(
     database,
   );
+  await sql`update billing_settings set sales_stopped = default, tries_per_hour = default,
+    tries_per_day = default`.execute(database);
   await sql`update admission_settings
     set places = default, browsers_each = default, days = default, terms = default,
       paused = default`.execute(database);

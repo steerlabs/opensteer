@@ -323,7 +323,10 @@ integration("keeping access in step with a computer across database steps", () =
       validatePortal: vi.fn(async () => {}),
       expireCheckout: vi.fn(),
       refundCheckout: vi.fn(async () => true),
-      deleteIdleCustomer: vi.fn(async () => {}),
+      deleteIdleCustomer: vi.fn(async () => true),
+      createCustomer: vi.fn(async () => "cus_made"),
+      customerExists: vi.fn(async () => true),
+      findCustomer: vi.fn(async () => undefined),
       findCheckout: vi.fn(async () => undefined),
       cancel: vi.fn(async () => {}),
     } as unknown as StripeBilling;

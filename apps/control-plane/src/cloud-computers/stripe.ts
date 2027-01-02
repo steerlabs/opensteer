@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import type {
   ControlPlaneAccountId,
@@ -262,6 +262,8 @@ export interface CheckoutInput {
   readonly accountId: ControlPlaneAccountId;
   readonly requestId: string;
   readonly priceId: string;
+  /** The Account's one customer. */
+  readonly customer: string;
   /** Where Stripe sends the person back; the client's return address when absent. */
   readonly returnUrl?: URL;
   readonly expiresAt?: Date;
@@ -271,6 +273,8 @@ interface StripeOptions {
   readonly key: string;
   readonly returnUrl: URL;
   readonly baseUrl?: URL;
+  /** Has Stripe work out tax; the Account must be registered for it there. */
+  readonly tax?: boolean;
 }
 
 export class CloudComputerStripe {
@@ -291,6 +295,16 @@ export class CloudComputerStripe {
         mode: "subscription",
         "allowed_payment_method_types[0]": "card",
         payment_method_collection: "always",
+        customer: customerId.parse(input.customer),
+        // The person pays in the currency of the price they saw, which is the one we expect back.
+        "adaptive_pricing[enabled]": "false",
+        ...(this.#options.tax
+          ? {
+              "automatic_tax[enabled]": "true",
+              billing_address_collection: "required",
+              "customer_update[address]": "auto",
+            }
+          : {}),
         ...(input.expiresAt
           ? { expires_at: String(Math.floor(input.expiresAt.getTime() / 1000)) }
           : {}),
@@ -516,18 +530,19 @@ export class CloudComputerStripe {
   /**
    * Deletes a customer, with the payment details saved on it, unless Stripe shows a
    * subscription on it that is not cancelled. Stripe keeps its own records of past payments.
-   * One already deleted is done. At most three requests.
+   * One already deleted is done. At most three requests. Whether it is deleted now.
    */
-  async deleteIdleCustomer(id: string): Promise<void> {
+  async deleteIdleCustomer(id: string): Promise<boolean> {
     const customer = customerId.parse(id);
     const current = await this.#request(`customers/${customer}`, customerRecord);
-    if (current.deleted === true) return;
+    if (current.deleted === true) return true;
     // Without a status, Stripe lists the subscriptions that are not cancelled.
     const live = await this.#request(
       `subscriptions?${new URLSearchParams({ customer, limit: "100" })}`,
       customerSubscriptions,
     );
-    if (live.has_more || live.data.some(({ status }) => status !== "incomplete_expired")) return;
+    if (live.has_more || live.data.some(({ status }) => status !== "incomplete_expired"))
+      return false;
     const deleted = await this.#request(
       `customers/${customer}`,
       customerRecord,
@@ -537,6 +552,43 @@ export class CloudComputerStripe {
     );
     if (deleted.id !== customer || deleted.deleted !== true)
       throw new ControlPlaneError("unavailable", "Stripe did not delete the customer");
+    return true;
+  }
+
+  async createCustomer(input: {
+    readonly accountId: ControlPlaneAccountId;
+    readonly requestKey: string;
+    readonly email: string | undefined;
+  }): Promise<string> {
+    const { accountId, email = "", requestKey } = input;
+    const customer = await this.#request(
+      "customers",
+      z.object({ id: customerId }),
+      { ...(email ? { email } : {}), "metadata[account_id]": accountId },
+      // Stripe refuses a repeat that says something else, so an address that changed is another one.
+      `account-customer:${requestKey}:${createHash("sha256").update(email).digest("hex").slice(0, 16)}`,
+    );
+    return customer.id;
+  }
+
+  async customerExists(id: string): Promise<boolean> {
+    const customer = await this.#request(`customers/${customerId.parse(id)}`, customerRecord);
+    if (customer.id !== id)
+      throw new ControlPlaneError("unavailable", "Stripe returned another customer");
+    return customer.deleted !== true;
+  }
+
+  /** The customer made for an Account. Stripe's search can lag by minutes, at worst an hour. */
+  async findCustomer(accountId: ControlPlaneAccountId): Promise<string | undefined> {
+    const query = new URLSearchParams({
+      query: `metadata['account_id']:'${ControlPlaneAccountIdSchema.parse(accountId)}'`,
+      limit: "1",
+    });
+    const found = await this.#request(
+      `customers/search?${query}`,
+      z.object({ data: z.array(z.object({ id: customerId })) }),
+    );
+    return found.data[0]?.id;
   }
 
   async cancel(id: string): Promise<void> {
@@ -601,6 +653,9 @@ export type StripeBilling = Pick<
   | "expireCheckout"
   | "refundCheckout"
   | "deleteIdleCustomer"
+  | "createCustomer"
+  | "customerExists"
+  | "findCustomer"
   | "validatePortal"
 >;
 

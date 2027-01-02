@@ -119,6 +119,9 @@ const identity = CloudComputerIdentitySchema.parse({
   hostKeyFingerprint: hostKeyFingerprint(homeSpki),
 });
 
+/** The one customer of an Account at the Stripe that stands in. */
+const customerOf = (accountId: string) => `cus_${accountId.replaceAll("-", "")}`;
+
 export function cloudComputerFixture(
   options: {
     arrivalsFrom?: Date;
@@ -160,7 +163,12 @@ export function cloudComputerFixture(
       payment: undefined,
     })),
     refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
-    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => {}),
+    deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => true),
+    createCustomer: vi.fn<StripeBilling["createCustomer"]>(async ({ accountId }) =>
+      customerOf(accountId),
+    ),
+    customerExists: vi.fn<StripeBilling["customerExists"]>(async () => true),
+    findCustomer: vi.fn<StripeBilling["findCustomer"]>(async () => undefined),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
       subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
@@ -508,7 +516,7 @@ export function cloudComputerFixture(
     stripe.validatePortal.mockReset().mockResolvedValue(undefined);
     stripe.expireCheckout.mockClear();
     stripe.refundCheckout.mockReset().mockResolvedValue(true);
-    stripe.deleteIdleCustomer.mockReset().mockResolvedValue(undefined);
+    stripe.deleteIdleCustomer.mockReset().mockResolvedValue(true);
     billingAttention.mockClear();
     stripe.findCheckout.mockReset().mockResolvedValue(undefined);
     stripe.validateOffer.mockReset().mockResolvedValue(undefined);
@@ -610,7 +618,7 @@ export function cloudComputerFixture(
     const requestId = randomUUID();
     const key = requestId.replaceAll("-", "");
     const checkoutId = `cs_test_${key}`;
-    const customer = `cus_${key}`;
+    const customer = customerOf(accountId);
     const subscription = `sub_${key}`;
     const metadata = { account_id: accountId, request_id: requestId };
     const details = {

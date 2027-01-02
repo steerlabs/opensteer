@@ -253,6 +253,37 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(stripeless()?.stripeWebhookSecret).not.toBe(stripeless()?.stripeWebhookSecret);
     expect(stripeless()?.payments).toBe(false);
     expect(stripeless()).not.toHaveProperty("preview");
+    // Plans need Stripe, and tell what is wrong by the setting's name alone.
+    expect(stripeless()?.billing).toEqual({ tax: false, plans: [] });
+    const plans = {
+      tax: true,
+      plans: [
+        {
+          product: "browser",
+          id: "first",
+          name: "First",
+          priceId: "price_first",
+          currency: "usd",
+          amountMinor: 1200,
+          interval: "month",
+          onSale: true,
+          includes: { trafficGb: 5 },
+        },
+      ],
+    };
+    const planned = (setting: object, settings: object = files) =>
+      loadCloudComputerConfig({
+        ...settings,
+        OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: JSON.stringify(setting),
+      })?.billing;
+    expect(planned(plans)).toEqual(plans);
+    expect(() => planned({ plans: plans.plans })).toThrow(/^Missing or invalid .*PLANS_JSON$/u);
+    expect(() =>
+      planned(plans, {
+        ...Object.fromEntries(Object.entries(files).filter(([name]) => !name.includes("_STRIPE_"))),
+        OPENSTEER_CLOUD_COMPUTER_SALES: "closed",
+      }),
+    ).toThrow(/PLANS_JSON needs/u);
     const given = (preview: object) =>
       loadCloudComputerConfig({
         ...files,

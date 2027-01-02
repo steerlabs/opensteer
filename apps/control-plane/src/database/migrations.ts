@@ -1,4 +1,5 @@
 import { cleanBrowserSignup } from "../cloud-computers/browser-signup-cleanup.js";
+import { billingSql } from "../billing/migration.js";
 import { browserSignupSql } from "../cloud-computers/browser-signup-migration.js";
 import {
   computerAccessBeforeUpgradeMigration,
@@ -1017,6 +1018,7 @@ export async function migrateControlPlaneToLatest(
   await validateDeferredConstraints(database);
   await sql.raw(browserSignupSql).execute(database);
   await cleanBrowserSignup(database);
+  await sql.raw(billingSql).execute(database);
   return result;
 }
 

@@ -50,7 +50,11 @@ export async function operateCloudComputers(
       accountOrigin: config.publicOrigin,
       portalOrigin: config.portalOrigin,
       cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),
-      stripe: new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin }),
+      stripe: new CloudComputerStripe({
+        key: cloud.stripeKey,
+        returnUrl: config.publicOrigin,
+        tax: cloud.billing.tax,
+      }),
       ...(workspaces ? { workspaces } : {}),
     });
     if (args[0] === "give" && args[1]) {

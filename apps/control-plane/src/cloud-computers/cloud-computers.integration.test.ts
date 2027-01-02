@@ -1823,9 +1823,7 @@ integration("Cloud Computer Account service", () => {
       const competing = await requestAs(account, "POST", accountCloudComputerCheckoutPath, {
         requestId: randomUUID(),
       });
-      expect(competing.json()).toMatchObject({
-        error: { reason: "cloud-computer-checkout-in-progress" },
-      });
+      expect(competing.json()).toEqual({ url: checkoutUrl });
       expect(checkout.mock.calls).toHaveLength(2);
       expect(checkout.mock.calls[1]).toEqual(checkout.mock.calls[0]);
       await buy();

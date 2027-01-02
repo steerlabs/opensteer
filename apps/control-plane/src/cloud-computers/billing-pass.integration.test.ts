@@ -26,7 +26,7 @@ integration("the billing pass", () => {
   const answer = async (id: string) => subscriptions.get(id)!;
   beforeEach(() => {
     stripe.subscription.mockReset().mockImplementation(answer);
-    stripe.deleteIdleCustomer.mockReset().mockImplementation(async () => {});
+    stripe.deleteIdleCustomer.mockReset().mockResolvedValue(true);
   });
   /** Stripe answers for this one only once it is let to, with what it knew when asked. */
   function hold(order: Bought["order"]) {

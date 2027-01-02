@@ -138,6 +138,7 @@ it("sends form-encoded Checkout and Billing Portal requests and redacts Stripe f
     await stripe.checkout({
       accountId,
       requestId,
+      customer: "cus_1",
       priceId: "price_1",
     });
     await stripe.portal("cus_1");
@@ -147,6 +148,7 @@ it("sends form-encoded Checkout and Billing Portal requests and redacts Stripe f
         stripe.checkout({
           accountId,
           requestId,
+          customer: "cus_1",
           priceId: "price_1",
         }),
     ]) {
@@ -176,6 +178,11 @@ it("sends form-encoded Checkout and Billing Portal requests and redacts Stripe f
         cancel_url: "https://account.example.test/",
       },
     });
+    expect(requests[0]?.fields).toMatchObject({
+      customer: "cus_1",
+      "adaptive_pricing[enabled]": "false",
+    });
+    expect(requests[0]?.fields).not.toHaveProperty("automatic_tax[enabled]");
     expect(requests[0]?.fields).not.toHaveProperty("payment_method_types[0]");
     expect(requests[0]?.fields).not.toHaveProperty("expires_at");
     expect(requests[1]).toMatchObject({
@@ -223,6 +230,7 @@ it("returns a Checkout and Billing Portal to the address the call names", async 
     await stripe.checkout({
       accountId: ControlPlaneAccountIdSchema.parse("acct_00000000-0000-4000-8000-000000000001"),
       requestId: "00000000-0000-4000-8000-000000000001",
+      customer: "cus_1",
       priceId: "price_1",
       returnUrl: pages,
     });
@@ -369,6 +377,7 @@ it("uses an attempt's fixed Checkout expiry and rereads a Session when expiry lo
     const attempt = {
       accountId: id,
       requestId,
+      customer: "cus_1",
       priceId: "price_1",
       expiresAt: new Date(timestamp * 1000),
     };
@@ -593,6 +602,68 @@ it("deletes a customer whose only subscriptions are cancelled, once, and keeps o
       "GET subscriptions cus_live",
     ]);
     expect(customers).toEqual({ cus_idle: { deleted: true }, cus_live: {} });
+  } finally {
+    provider.mockRestore();
+  }
+});
+
+it("makes, finds and looks up an Account's customer, and asks for tax where it is set", async () => {
+  const accountId = ControlPlaneAccountIdSchema.parse("acct_00000000-0000-4000-8000-000000000001");
+  const requests: { method: string; path: string; key: string | null; fields: object }[] = [];
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    requests.push({
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      key: new Headers(init?.headers).get("idempotency-key"),
+      fields: Object.fromEntries(
+        init?.body instanceof URLSearchParams ? init.body : url.searchParams,
+      ),
+    });
+    return Response.json(
+      url.pathname.endsWith("/search")
+        ? { data: [{ id: "cus_found" }] }
+        : url.pathname.endsWith("/sessions")
+          ? { id: "cs_1", url: "https://checkout.stripe.test/pay" }
+          : { id: "cus_made", ...(url.pathname.endsWith("cus_made") ? { deleted: true } : {}) },
+    );
+  });
+  try {
+    const stripe = new CloudComputerStripe({
+      key,
+      returnUrl: new URL("https://account.example.test"),
+      tax: true,
+    });
+    const made = { accountId, requestKey: "r1", email: "a@example.test" };
+    expect(await stripe.createCustomer(made)).toBe("cus_made");
+    await stripe.createCustomer(made);
+    await stripe.createCustomer({ ...made, email: "b@example.test" });
+    expect(requests[0]).toMatchObject({
+      method: "POST",
+      path: "/v1/customers",
+      fields: { email: "a@example.test", "metadata[account_id]": accountId },
+    });
+    // The same request by the same name, and another one by another: Stripe refuses a mix.
+    expect(requests[1]?.key).toBe(requests[0]?.key);
+    expect(requests[2]?.key).not.toBe(requests[0]?.key);
+    expect(requests.map((one) => one.key).join()).not.toContain("example.test");
+    expect(await stripe.customerExists("cus_made")).toBe(false);
+    expect(await stripe.findCustomer(accountId)).toBe("cus_found");
+    expect(requests.at(-1)?.fields).toMatchObject({
+      query: `metadata['account_id']:'${accountId}'`,
+    });
+    await stripe.checkout({
+      accountId,
+      customer: "cus_made",
+      priceId: "price_1",
+      requestId: "00000000-0000-4000-8000-000000000001",
+    });
+    expect(requests.at(-1)?.fields).toMatchObject({
+      customer: "cus_made",
+      "automatic_tax[enabled]": "true",
+      billing_address_collection: "required",
+      "customer_update[address]": "auto",
+    });
   } finally {
     provider.mockRestore();
   }

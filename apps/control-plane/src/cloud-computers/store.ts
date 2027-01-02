@@ -105,6 +105,7 @@ import {
   type Transaction,
   type Updateable,
 } from "kysely";
+import { Billing } from "../billing/billing.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -134,7 +135,8 @@ type Computer = Selectable<CloudComputerTable>;
 type Mutation =
   "suspend" | "resume" | "delete" | "operator-suspend" | "operator-unsuspend" | "reissue";
 const bootstrapLifetimeMs = 20 * 60_000;
-const checkoutLifetimeMs = 2 * 60 * 60_000;
+// Stripe takes no less than half an hour. A place nobody pays for is soon free again.
+const checkoutLifetimeMs = 40 * 60_000;
 const checkoutCreationWindowMs = 31 * 60_000;
 const paidFulfillmentDeadlineMs = 15 * 60_000;
 /** A deleted Cloud Computer still unsettled with Stripe this long after its request is reported. */
@@ -239,6 +241,7 @@ export class CloudComputerStore {
   readonly fleetEgress: FleetEgress;
   readonly secondEgress: FleetEgress;
   readonly invitations: CloudComputerInvitations;
+  readonly billing: Billing;
   readonly browserOnly: BrowserOnly;
   readonly #db: Database;
   readonly #options: StoreOptions;
@@ -256,6 +259,11 @@ export class CloudComputerStore {
     this.fleetEgress = new FleetEgress(database, options.cipher);
     this.secondEgress = new FleetEgress(database, options.cipher, secondFleet);
     this.invitations = new CloudComputerInvitations(database, options.config.sales);
+    this.billing = new Billing(database, {
+      plans: options.config.billing.plans,
+      stripe: options.stripe,
+      now: this.#now,
+    });
     this.browsers = new CloudBrowsers(database, {
       heldDeployment: (accountId) => this.heldDeployment(accountId),
       now: this.#now,
@@ -481,7 +489,8 @@ export class CloudComputerStore {
   /** The plan a checkout would sell to this person now. */
   async offerFor(accountId: ControlPlaneAccountId) {
     const plan = this.#sellable;
-    return plan && (await this.invitations.allows(accountId)) ? plan : null;
+    if (!plan || (await this.billing.salesStopped("computer"))) return null;
+    return (await this.invitations.allows(accountId)) ? plan : null;
   }
 
   #vault(project = this.#options.config.backupKeyProject): BackupKeyVault {
@@ -694,10 +703,31 @@ export class CloudComputerStore {
         if ((!existing || existing.leftAt) && !(await findHomeRelease(tx, this.#options.config)))
           throw noComputerCapacity();
         const open = await attempts.where("status", "=", "open").executeTakeFirst();
+        // Back from the card page, or in a second tab: the same page, if it still says the same.
+        if (
+          open?.url &&
+          !open.paidAt &&
+          open.expiresAt > now &&
+          open.personalLinux === purchaseMode &&
+          open.stripePriceId === this.#options.config.stripePriceId &&
+          open.targetComputerId === (existing?.id ?? null)
+        )
+          return { url: open.url };
         if (open)
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
             reason: "cloud-computer-checkout-in-progress",
           });
+        const asked = await tx
+          .selectFrom("cloudComputerCheckouts")
+          .select("createdAt")
+          .where("accountId", "=", accountId)
+          .where("createdAt", ">", new Date(+now - 24 * 60 * 60_000))
+          .execute();
+        const admitted = await this.billing.admitOrder(tx, "computer", {
+          renews: existing !== undefined,
+          asked: asked.map(({ createdAt }) => createdAt),
+        });
+        if (admitted === "stopped") throw salesNotOpen();
         const adopts = await requireOpensteerSlotForCloudComputer(
           tx,
           accountId,
@@ -749,6 +779,11 @@ export class CloudComputerStore {
             returnUrl: this.#options.returnUrl?.toString() ?? null,
           })
           .executeTakeFirst();
+        await this.billing.reserveCustomer(
+          tx,
+          accountId,
+          existing && !isGiven(existing.stripeCustomerId) ? existing.stripeCustomerId : null,
+        );
       } else {
         if (replay.expiresAt <= now)
           throw new ControlPlaneError("conflict", "This checkout expired", {
@@ -774,6 +809,7 @@ export class CloudComputerStore {
     const session = await this.#options.stripe.checkout({
       accountId,
       requestId,
+      customer: await this.billing.customer(accountId),
       priceId: outcome.priceId,
       expiresAt: outcome.expiresAt,
       ...(outcome.returnUrl ? { returnUrl: new URL(outcome.returnUrl) } : {}),
@@ -824,7 +860,10 @@ export class CloudComputerStore {
         .where("deletionRequestedAt", "is not", null)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
-      const close = !owner || Boolean(deleting);
+      const close =
+        !owner ||
+        Boolean(deleting) ||
+        (!row.targetComputerId && (await this.billing.salesStopped("computer", tx)));
       let session = await this.#options.stripe.findCheckout({
         accountId,
         requestId,
@@ -844,9 +883,16 @@ export class CloudComputerStore {
         (close ||
           this.#now().getTime() - (row.lastStripeAttemptAt ?? row.createdAt).getTime() >= 60_000)
       ) {
+        // Without a customer there never was a card page, so there is none to close.
+        if (close && !(await this.billing.hasCustomer(accountId, tx))) {
+          await write.set({ status: "expired", timeZone: null, url: null }).executeTakeFirst();
+          await releaseCheckoutTarget(tx, accountId, requestId);
+          return;
+        }
         const created = await this.#options.stripe.checkout({
           accountId,
           requestId,
+          customer: await this.billing.customer(accountId, tx),
           priceId: row.stripePriceId,
           expiresAt: row.expiresAt,
           ...(row.returnUrl ? { returnUrl: new URL(row.returnUrl) } : {}),
@@ -1637,6 +1683,7 @@ export class CloudComputerStore {
     };
     // Each replica sells by what it confirmed itself, so each asks, whoever does the pass.
     await run(() => this.checkOffer());
+    await run(() => this.billing.checkPlans());
     return this.#db.connection().execute(async (db) => {
       const acquired = await sql<{ locked: boolean }>`select pg_try_advisory_lock(
         hashtextextended('cloud-computer-billing-reconcile',0)) as locked`.execute(db);
@@ -1851,6 +1898,29 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+    await run(() => this.billing.sweepCustomers(db, run));
+  }
+
+  /**
+   * The switch for new sales. Stopping them also closes the card pages of people who have no
+   * computer yet; whoever has paid by then gets theirs, and whoever pays already notices nothing.
+   */
+  async setSales(stopped: boolean, tries?: { readonly perHour: number; readonly perDay: number }) {
+    const settings = await this.billing.setSales("computer", stopped, tries);
+    const open = () =>
+      this.#db
+        .selectFrom("cloudComputerCheckouts")
+        .select(["accountId", "requestId"])
+        .where("status", "=", "open")
+        .where("targetComputerId", "is", null)
+        .where("paidAt", "is", null)
+        .execute();
+    if (stopped)
+      for (const { accountId, requestId } of await open())
+        await this.#recoverCheckout(this.#db, accountId, requestId).catch(() =>
+          this.#billingAttention("A card page is still open. The billing pass closes it."),
+        );
+    return { ...settings, stillOpen: stopped ? (await open()).length : undefined };
   }
 
   /**
@@ -2014,7 +2084,7 @@ export class CloudComputerStore {
           throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
         if (billingStatus(subscription) !== "canceled") await stripe.cancel(subscription.id);
         step = "customer";
-        await stripe.deleteIdleCustomer(subscription.customer);
+        await this.billing.deleteIdleCustomer(subscription.customer, db);
       }
       step = "record";
       const settled = await db

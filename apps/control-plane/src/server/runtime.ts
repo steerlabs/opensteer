@@ -183,7 +183,11 @@ export async function startControlPlane(
     );
     const cloudCipher = cloud ? secrets : undefined;
     const stripe = cloud
-      ? new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin })
+      ? new CloudComputerStripe({
+          key: cloud.stripeKey,
+          returnUrl: config.publicOrigin,
+          tax: cloud.billing.tax,
+        })
       : undefined;
     const cloudComputers =
       cloud && stripe && cloudCipher

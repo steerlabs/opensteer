@@ -340,6 +340,8 @@ export const databaseLockOrder = [
   "advisory:browser-waiting-list",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
+  // Shared by every new order, so that stopping sales waits for those under way.
+  "control-plane:billing_settings",
   "advisory:cloud-browser",
   "control-plane:company_allowances",
   "control-plane:auth_sessions",
@@ -388,6 +390,8 @@ export const databaseLockOrder = [
   "control-plane:cloud_browser_grants",
   "control-plane:cloud_computer_backup_targets",
   "control-plane:cloud_computer_backup_namespaces",
+  // The Account's customer at Stripe: after the order that needs it, whatever that reserved.
+  "control-plane:billing_customers",
   // A health report is written under a share lock on its Cloud Computer.
   "control-plane:cloud_computer_health",
   // Read while a Cloud Computer's row is locked, written alone.

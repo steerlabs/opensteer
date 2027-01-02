@@ -1547,7 +1547,7 @@ integration("problem reports (0039_problem_reports)", () => {
 
     // One watch pass, as the account service runs it right after it starts.
     const store = new CloudComputerStore(database, {
-      config: {},
+      config: { billing: { plans: [] } },
       cipher: {},
       now: () => new Date(),
     } as never);

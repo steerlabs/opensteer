@@ -1,3 +1,4 @@
+import { BillingOfferSchema } from "../billing/plans.js";
 import { includedWindow } from "./included-ai.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -158,6 +159,11 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const payments = sales !== "closed" || has("STRIPE_SECRET_KEY");
   const stripe = (key: string, schema: z.ZodType<string>, unset: string) =>
     payments ? read(key, schema) : unset;
+  const billing = has("PLANS_JSON")
+    ? read("PLANS_JSON", json.pipe(BillingOfferSchema))
+    : { tax: false, plans: [] };
+  if (has("PLANS_JSON") && !payments)
+    throw new Error(`${prefix}PLANS_JSON needs the ${prefix}STRIPE settings`);
   // Set: a Cloud Computer costs its person nothing until that day, optionally with a daily
   // amount for extra computers, and people can get in line for one.
   const preview = has("PREVIEW_JSON")
@@ -343,6 +349,8 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     browserWaitingLimit: has("BROWSER_WAITING_LIMIT")
       ? read("BROWSER_WAITING_LIMIT", integer(0, 1_000_000))
       : undefined,
+    /** What can be paid for, what it costs and what is in it. */
+    billing,
     /** Whether Stripe is set up. */
     payments,
     /**
