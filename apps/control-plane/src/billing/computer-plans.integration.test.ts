@@ -373,8 +373,15 @@ integration("computer plans", () => {
       await expect(c.quote()).rejects.toThrow();
       await pass();
       expect(setComputerPlan).not.toHaveBeenCalled();
-      if (paid) c.paid();
-      else c.set({ pending_update: null, latest_invoice: { ...bill, status: "void" } });
+      if (paid) {
+        c.set({ pending_update: null, latest_invoice: bill });
+        await f.webhook("invoice.paid", {
+          parent: { subscription_details: { subscription: c.subscription } },
+        });
+        expect((await c.row()).computerPlan).toEqual(first);
+        expect(setComputerPlan).not.toHaveBeenCalled();
+        c.paid();
+      } else c.set({ pending_update: null, latest_invoice: { ...bill, status: "void" } });
       await f.webhook(
         paid
           ? "customer.subscription.pending_update_applied"

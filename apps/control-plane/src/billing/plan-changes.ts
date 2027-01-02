@@ -426,7 +426,17 @@ export class PlanChanges {
         return;
       }
       if (!change || !matchesPrice(sub, change.from, row.billingCurrency)) return;
-      if (sub.pending_update) {
+      // Invoice payment and application of a pending update can be observed separately.
+      // Keep the intent until the item agrees. Never retry an invoice that was already paid.
+      const paidBeforeApplication =
+        change.kind === "up" &&
+        invoice?.status === "paid" &&
+        invoice.id !== change.invoice &&
+        invoice.billing_reason === "subscription_update" &&
+        invoice.lines?.data.some(
+          (line) => line.pricing?.price_details?.price === change.target.priceId,
+        );
+      if (sub.pending_update || paidBeforeApplication) {
         const pay =
           invoice?.status === "open" &&
           invoice.billing_reason === "subscription_update" &&

@@ -272,7 +272,14 @@ async function signedInPortal(input: {
             beforeStart: async () => input.agreedTo?.() ?? null,
             browserOnly: { has: async () => false, ...input.admissions },
             salesClosed: input.salesClosed === true,
-            plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+            planFor: async () => ({
+              amountMinor: 1200,
+              currency: "usd",
+              interval: "month",
+              name: "Cloud",
+            }),
+            choices: async () => ({ plans: [], tax: false, version: "" }),
+            planChanges: { view: async () => undefined },
           } as never,
         }
       : {}),

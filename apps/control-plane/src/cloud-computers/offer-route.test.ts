@@ -71,13 +71,13 @@ describe("the public Cloud Computer offer", () => {
 });
 
 describe("the signed-in Cloud Computer list", () => {
-  async function serveList(offer: typeof plan | null) {
+  async function serveList(offer: typeof plan | null, purchased = plan) {
     const app = Fastify();
     registerCloudComputerRoutes(app, {
       store: {
         offer,
         offerFor: async () => offer,
-        plan,
+        planFor: async () => purchased,
         listForAccount: async () => [],
       } as unknown as CloudComputerStore,
       authenticator: { authenticate: async () => ({ accountId: "acct_1" }) as never },
@@ -100,6 +100,13 @@ describe("the signed-in Cloud Computer list", () => {
     const closed = await serveList(null);
     const notSold = await closed.inject({ method: "GET", url: accountCloudComputersPath });
     expect(notSold.json()).toEqual({ computers: [], plan, offer: null });
+  });
+
+  it("keeps the owner’s price separate from the public offer", async () => {
+    const purchased = { ...plan, amountMinor: 1200 };
+    const app = await serveList(plan, purchased);
+    const response = await app.inject({ method: "GET", url: accountCloudComputersPath });
+    expect(response.json()).toEqual({ computers: [], plan: purchased, offer: plan });
   });
 
   it("still reads an older answer with no offer in it", () => {
