@@ -30,6 +30,8 @@ export function Workers({
     if (!warning) setConfirming(false);
   }, [warning]);
   if (!view) return null;
+  const title = view.title ?? workersTitle;
+  const offTitle = view.offTitle ?? "Turn off extra computers";
   const flip = () => {
     setConfirming(false);
     if (!pending && view.change) change(view.change);
@@ -38,11 +40,11 @@ export function Workers({
     <>
       <SettingsRow
         id="linux-workers"
-        title={workersTitle}
+        title={title}
         detail={view.detail && <span id="linux-workers-detail">{view.detail}</span>}
         action={
           <SettingsSwitch
-            label={workersTitle}
+            label={title}
             checked={view.on}
             {...(view.detail && { describedBy: "linux-workers-detail" })}
             disabled={pending || !view.change}
@@ -50,6 +52,13 @@ export function Workers({
           />
         }
       />
+      {view.sandboxes?.map((box) => (
+        <SettingsRow
+          key={`sandbox-${box.name}`}
+          title={`${box.name} · ${box.status}`}
+          detail={box.detail}
+        />
+      ))}
       {view.day ? (
         <SettingsRow
           id="linux-workers-day"
@@ -68,7 +77,7 @@ export function Workers({
       ) : null}
       {confirming && warning ? (
         <Dialog
-          title="Turn off extra computers?"
+          title={`${offTitle}?`}
           labelledBy="linux-workers-off-title"
           onClose={() => setConfirming(false)}
           footer={

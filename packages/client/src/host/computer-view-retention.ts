@@ -24,6 +24,7 @@ function ended(error: unknown): boolean {
   );
 }
 interface Retained {
+  readonly visible: () => boolean;
   readonly connected: (connected: boolean) => void;
   readonly release: () => void;
 }
@@ -48,6 +49,9 @@ export class ComputerViewRetainers {
     this.#renew = renew;
     this.#live = live;
     this.#left = left;
+  }
+  watching() {
+    return [...this.#held].some((view) => view.visible());
   }
   retain(viewId: string, generation: number, visible = true): ComputerViewRetention {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +95,7 @@ export class ComputerViewRetainers {
       }
     };
     const held: Retained = {
+      visible: () => shown && this.#live(viewId, generation),
       // Reconnected, it renews at once: the period may have passed offline.
       connected: (connected) => (connected ? void renew() : clearTimeout(timer)),
       release,

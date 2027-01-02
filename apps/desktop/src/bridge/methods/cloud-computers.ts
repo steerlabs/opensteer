@@ -1,3 +1,4 @@
+import { DeploymentIdSchema } from "@opensteer/core";
 import type { CloudComputerAccount } from "@opensteer/client/connections";
 import {
   DesktopCloudComputerActInputSchema,
@@ -6,6 +7,7 @@ import {
 } from "@opensteer/protocol/desktop";
 import {
   assertAuthorizedRenderer,
+  trackRenderer,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
@@ -41,4 +43,20 @@ export const handleCloudComputerAct =
     const client = account(context, event);
     const input = DesktopCloudComputerActInputSchema.parse(envelope.input);
     return client ? client.act(input) : unavailable;
+  };
+
+export const handleHomeSleep =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    account(context, event);
+    trackRenderer(context.accessSenders, event.sender);
+    return context.options.homeSleep?.sleepingHomes();
+  };
+
+export const handleWakeHome =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    return account(context, event)?.wakeHome?.(DeploymentIdSchema.parse(envelope.input));
   };

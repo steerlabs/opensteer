@@ -114,7 +114,12 @@ import {
   handleTestNotification,
 } from "./methods/notifications.js";
 import { handleTailscaleShare, handleTailscaleStatus } from "./methods/tailscale.js";
-import { handleCloudComputerAct, handleCloudComputerRead } from "./methods/cloud-computers.js";
+import {
+  handleWakeHome,
+  handleHomeSleep,
+  handleCloudComputerAct,
+  handleCloudComputerRead,
+} from "./methods/cloud-computers.js";
 import {
   handleDevicePermissions,
   handlePermissionGuide,
@@ -259,6 +264,11 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
         () => undefined,
       );
     }
+  });
+  const unsubscribeSleep = options.homeSleep?.onHomeSleep((ids) => {
+    for (const sender of context.accessSenders)
+      if (senderAuthority(sender) !== null && options.isWorkspaceContents?.(sender))
+        sender.send(desktopBridgeChannels.homeSleep, ids);
   });
   const unsubscribeAccess = options.access.subscribe((snapshot) => {
     const parsed = DeploymentAccessSnapshotSchema.parse(snapshot);
@@ -499,6 +509,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.personalPrepareErase, handlePrepareErase(context));
   register(desktopBridgeChannels.personalCancelErase, handleCancelErase(context));
   register(desktopBridgeChannels.cloudComputerRead, handleCloudComputerRead(context));
+  register(desktopBridgeChannels.homeSleep, handleHomeSleep(context));
+  register(desktopBridgeChannels.wakeHome, handleWakeHome(context));
   register(desktopBridgeChannels.cloudComputerAct, handleCloudComputerAct(context));
   register(desktopBridgeChannels.webLinkDelivery, (event, envelope) => {
     const caller = assertAuthorizedRenderer(context, event, envelope);
@@ -645,6 +657,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     context.permissionSenders.clear();
     unsubscribePermissionGuide();
     context.permissionGuideSenders.clear();
+    unsubscribeSleep?.();
     unsubscribeAccess();
     unsubscribeLocalExecution();
     unsubscribePasswords();

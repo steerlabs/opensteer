@@ -465,7 +465,10 @@ export const Composer = memo(function Composer(props: {
       .catch(() => undefined);
   };
   const editText = (next: string): void => {
-    if (next !== text) props.onWrite?.();
+    if (next !== text) {
+      hostClient.connection.activity?.();
+      props.onWrite?.();
+    }
     changeText(next);
     speech.release();
   };

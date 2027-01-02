@@ -468,6 +468,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0274_message_search_words",
       "0275_kept_services",
       agentBrowserMigrationName,
+      "0277_home_recovery",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

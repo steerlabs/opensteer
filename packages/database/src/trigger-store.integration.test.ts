@@ -1723,6 +1723,22 @@ integration.sequential("Trigger failure auto-pause", () => {
     ).rejects.toMatchObject({ code: "bad_request" });
   });
 
+  it("a Home ready again before 07:00 claims the saved instant exactly once", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, createScheduleTrigger, triggers } = storeFixture;
+    const fixture = await createFixture("home-resume");
+    const { trigger } = await createScheduleTrigger(fixture, "seven", "0 7 * * *");
+    const due = Date.parse(trigger.nextFireAt!);
+    expect(new Date(due).toISOString()).toContain("T07:00:00.000Z");
+    expect((await triggers.claimDueSchedules(new Date(due - 1))).occurrences).toHaveLength(0);
+    const claim = () => triggers.claimDueSchedules(new Date(due));
+    const results = await Promise.all([claim(), claim()]);
+    expect(results.flatMap((r) => r.occurrences).map((o) => o.event.source)).toEqual([
+      { kind: "schedule", scheduledFor: trigger.nextFireAt },
+    ]);
+  });
+
   it.for([0, 30])(
     "keeps one run for a saved hour when the Home wakes %i seconds later",
     async (seconds, { storeFixture }) => {

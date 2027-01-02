@@ -3,6 +3,7 @@ export interface PreviewKey {
   readonly key: string;
 }
 export interface NotificationPreviewNative {
+  backgroundSend?(active: boolean): Promise<void>;
   readonly notificationPreviewVersion: number;
   prepare(): Promise<void>;
   key(deploymentId: string): Promise<PreviewKey>;

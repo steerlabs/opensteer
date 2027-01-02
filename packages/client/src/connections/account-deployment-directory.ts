@@ -221,6 +221,24 @@ export class AccountDeploymentDirectoryService {
         signal: AbortSignal,
       ) => Promise<void>)
     | undefined;
+  #sleeping: { ids: readonly string[]; signal: AbortSignal } | undefined;
+  readonly #sleepListeners = new Set<(ids: readonly string[] | undefined) => void>();
+  sleepingHomes() {
+    return this.#sleeping?.signal.aborted ? undefined : this.#sleeping?.ids;
+  }
+  canWakeHome(id: string) {
+    return this.sleepingHomes()?.includes(id);
+  }
+  onHomeSleep(listen: (ids: readonly string[] | undefined) => void) {
+    this.#sleepListeners.add(listen);
+    listen(this.sleepingHomes());
+    return () => this.#sleepListeners.delete(listen);
+  }
+  #forgetHomes = () => {
+    this.#sleeping = undefined;
+    this.#sleepListeners.forEach((listen) => listen(undefined));
+  };
+  readonly #wakesHome: boolean;
   readonly #requestTimeoutMs: number;
   #syncTail: Promise<AccountDeploymentDirectorySync> | undefined;
 
@@ -229,6 +247,7 @@ export class AccountDeploymentDirectoryService {
     readonly authorization: AccountDeploymentDirectoryAuthorization;
     readonly catalog: Pick<DeploymentCatalogStore, "reconcileAccountDeployments">;
     readonly fetch?: typeof globalThis.fetch;
+    readonly wakesHome?: boolean;
     readonly requestTimeoutMs?: number;
     readonly personalProjection?: (
       deployment: AccountDeploymentDirectoryEntry,
@@ -244,6 +263,7 @@ export class AccountDeploymentDirectoryService {
     this.#catalog = options.catalog;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#personalProjection = options.personalProjection;
+    this.#wakesHome = options.wakesHome === true;
     this.#requestTimeoutMs = options.requestTimeoutMs ?? directoryTimeoutMs;
   }
 
@@ -482,6 +502,7 @@ export class AccountDeploymentDirectoryService {
     readonly cloudComputers: readonly CloudComputerView[] | null;
   }> {
     const url = declareAccountUnderstanding(new URL("/v1/account/deployments", accountOrigin));
+
     const endpoint = url.toString();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -496,7 +517,11 @@ export class AccountDeploymentDirectoryService {
       const response = await this.#fetch(endpoint, {
         cache: "no-store",
         credentials: "omit",
-        headers: { accept: "application/json", authorization },
+        headers: {
+          accept: "application/json",
+          authorization,
+          ...(this.#wakesHome ? { "x-opensteer-client-features": "home-wake" } : {}),
+        },
         method: "GET",
         redirect: "error",
         referrerPolicy: "no-referrer",
@@ -522,6 +547,22 @@ export class AccountDeploymentDirectoryService {
       const listed = DirectoryAnswerSchema.parse(withoutRetiredRows(decoded));
       // Cloud Computers this app can't read (a state newer than it) only cost the words for
       // one: they never cost the list.
+      if (this.#wakesHome) {
+        accountSignal.throwIfAborted();
+        const ids =
+          response.headers
+            .get("x-opensteer-home-sleep")
+            ?.split(",")
+            .map((id) => id.trim()) ?? [];
+        const previous = this.#sleeping;
+        if (previous?.signal !== accountSignal) {
+          previous?.signal.removeEventListener("abort", this.#forgetHomes);
+          accountSignal.addEventListener("abort", this.#forgetHomes, { once: true });
+        }
+        this.#sleeping = { ids, signal: accountSignal };
+        if (!previous || previous.ids.join(",") !== ids.join(","))
+          this.#sleepListeners.forEach((listen) => listen(ids));
+      }
       const computers = ListAccountDeploymentsResponseSchema.shape.cloudComputers.safeParse(
         listed.cloudComputers,
       );

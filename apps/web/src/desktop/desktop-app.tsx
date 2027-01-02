@@ -439,6 +439,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
     const client = createBrowserHostClient({
       desktopMedia: true,
+      ...(import.meta.env.VITE_OPENSTEER_HOME_WAKE === "1" &&
+      selected.access === "connect" &&
+      bridge.wakeHome &&
+      bridge.watchHomeSleep
+        ? {
+            homeWake: () => bridge.wakeHome!(selected.id),
+            watchHomeSleep: (listen) => bridge.watchHomeSleep!(selected.id, listen),
+          }
+        : {}),
       ...(savedCopy === undefined ? {} : { savedCopy }),
       ...(arrival ? { arrival: arrival.promise } : {}),
       ...(selectedConnection?.authorityKey

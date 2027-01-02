@@ -481,6 +481,27 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
   retryMoveHere: () => invoke<void>(desktopBridgeChannels.retryMoveHere),
   cancelMoveHere: () => invoke<void>(desktopBridgeChannels.cancelMoveHere),
   dismissMainComputerNotice: () => invoke<void>(desktopBridgeChannels.dismissMainComputerNotice),
+  watchHomeSleep: (deploymentId: string, listen: (sleeps: boolean | undefined) => void) => {
+    const channel = desktopBridgeChannels.homeSleep;
+    let current = true;
+    const receive = (_event: Electron.IpcRendererEvent, ids: readonly string[] | undefined) => {
+      current = false;
+      listen(ids?.includes(deploymentId));
+    };
+    ipcRenderer.on(channel, receive);
+    // A live answer or disposal supersedes the initial snapshot.
+    void invoke<readonly string[] | undefined>(channel).then(
+      (ids) => {
+        if (current) listen(ids?.includes(deploymentId));
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+      ipcRenderer.removeListener(channel, receive);
+    };
+  },
+  wakeHome: (deploymentId: string) => invoke<unknown>(desktopBridgeChannels.wakeHome, deploymentId),
   cloudComputerRead: async () =>
     DesktopCloudComputerReadResultSchema.parse(
       await invoke(desktopBridgeChannels.cloudComputerRead),

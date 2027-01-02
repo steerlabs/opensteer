@@ -98,7 +98,7 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
       ...(connectionStateAreas(grant).includes("devices")
         ? ["Choose computerId from opensteer_state devices or omit for Home."]
         : []),
-      "Cloud Computers may offer extra computers for heavy work.",
+      "Cloud Computers may offer sandboxes for heavy work.",
       "Set mode to wait for up to timeoutMs here, or use taskId with opensteer_task_wait or opensteer_task_read.",
     ].join(" ");
   const { apps, phones } = connectionComputerKinds(grant);

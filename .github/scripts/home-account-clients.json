@@ -5,6 +5,7 @@
   "apps/host/src/access/person-profile-receipt-verifier.ts",
   "apps/host/src/access/personal-account-grant-verifier.ts",
   "apps/host/src/access/personal-telemetry.ts",
+  "apps/host/src/access/session-exchange-routes.ts",
   "apps/host/src/browser/browser-exit.ts",
   "apps/host/src/browser/hosted-home.ts",
   "apps/host/src/identity/host-keys.ts",

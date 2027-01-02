@@ -46,7 +46,7 @@ describe.skipIf(process.platform === "win32")("a dump that somebody else reads",
       `--list --format=custom -- ${folder}/database.dump\n${"x".repeat(5_000_000)}`,
     );
     const rows = await dumpText(door.read, "rows", ["12; 0 1 TABLE DATA public é opensteer"]);
-    expect(rows.slice(0, 200)).toContain(
+    expect(rows.slice(0, folder.length + 200)).toContain(
       `--data-only --no-owner --no-privileges LIST --file=- --format=custom -- ${folder}/database.dump\n12; 0 1 TABLE DATA public é opensteer\n`,
     );
   });

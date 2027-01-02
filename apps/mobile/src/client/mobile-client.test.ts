@@ -1710,44 +1710,56 @@ describe("MobileClient startup selection", () => {
     client.dispose();
   });
 
-  it("auto-selects and connects the only Connect deployment when the Account directory arrives", async () => {
-    const { client, opened } = open(
-      testPort({ held: false, realCredentials: true }).factory,
-      new MemoryPrivateFilesystem(),
-      {
-        accountOrigin,
-        fetch: accountFetch(),
-      },
-    );
-    const establish = vi
-      .spyOn(client.sessionExchange, "establish")
-      .mockResolvedValue(sessionExchangeResponse());
-    vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
-      await client.catalog.upsert({
-        ...connectComputer(1),
-        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
-      });
-      return {
-        ownedDeploymentIds: [],
-        mainComputers: [],
-        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
-        unavailable: [],
-        destination: { kind: "where" },
-      };
-    });
-    await client.initialize();
+  it.each([false, true])(
+    "auto-selects and connects the only Connect deployment when the Account directory arrives without an advertised sleeping Home (%s)",
+    async (enabled) => {
+      vi.stubEnv("EXPO_PUBLIC_OPENSTEER_HOME_WAKE", enabled ? "1" : "0");
+      try {
+        const { client, opened } = open(
+          testPort({ held: false, realCredentials: true }).factory,
+          new MemoryPrivateFilesystem(),
+          {
+            accountOrigin,
+            fetch: accountFetch(),
+          },
+        );
+        const wake = vi
+          .spyOn(client.cloudComputers, "wakeHome")
+          .mockImplementation(() => new Promise(() => {}));
+        const establish = vi
+          .spyOn(client.sessionExchange, "establish")
+          .mockResolvedValue(sessionExchangeResponse());
+        vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+          await client.catalog.upsert({
+            ...connectComputer(1),
+            source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+          });
+          return {
+            ownedDeploymentIds: [],
+            mainComputers: [],
+            syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            unavailable: [],
+            destination: { kind: "where" },
+          };
+        });
+        await client.initialize();
 
-    await signInTestAccount(client, opened);
-    await settle();
+        await signInTestAccount(client, opened);
+        await settle();
 
-    expect(client.getSnapshot().selection).toMatchObject({
-      deploymentId: serverId,
-      status: "ready",
-    });
-    expect(client.getSnapshot().selection.row?.status).toBe("connected");
-    expect(establish).toHaveBeenCalledTimes(1);
-    client.dispose();
-  });
+        expect(client.getSnapshot().selection).toMatchObject({
+          deploymentId: serverId,
+          status: "ready",
+        });
+        expect(client.getSnapshot().selection.row?.status).toBe("connected");
+        expect(establish).toHaveBeenCalledTimes(1);
+        expect(wake).not.toHaveBeenCalled();
+        client.dispose();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });
 
 describe("MobileClient Account directory state", () => {
@@ -6090,6 +6102,70 @@ describe("durable mobile connection admission", () => {
       client.dispose();
     }
   });
+
+  it.for(["finished", "in flight", "awaiting reachability"])(
+    "retries an offline startup directory read on reconnection while the failure is %s",
+    async (stage, { onTestFinished }) => {
+      vi.stubEnv("EXPO_PUBLIC_OPENSTEER_HOME_WAKE", "1");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const records = createSecureRecordStore({
+        keyPrefix: "test",
+        secureStore: new MemorySecureStore(),
+      });
+      const options = { accountOrigin, fetch: accountFetch(), records };
+      const first = open(testPort({ held: false }).factory, undefined, options);
+      await first.client.initialize();
+      await signInTestAccount(first.client, first.opened);
+      await settle();
+      first.client.dispose();
+      const listeners = new Set<
+        (state: "online" | "offline" | "unknown", path: "changed" | "reachable" | "same") => void
+      >();
+      const { client } = open(testPort({ held: false }).factory, undefined, {
+        ...options,
+        lifecycle: {
+          getSnapshot: () => ({ network: "offline", visibility: "foreground" }),
+          onNetworkChange: (fn) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          onForeground: () => () => {},
+          onBackground: () => () => {},
+        },
+      });
+      onTestFinished(() => client.dispose());
+      const failure = Promise.withResolvers<never>();
+      const sync = vi
+        .spyOn(client.accountDirectory, "sync")
+        .mockImplementationOnce(() => failure.promise)
+        .mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
+          syncedDeploymentIds: [],
+          unavailable: [],
+          destination: { kind: "where" },
+        });
+      await client.initialize();
+      await settle();
+      expect(sync).toHaveBeenCalledOnce();
+      if (stage !== "in flight") {
+        failure.reject(new Error("offline"));
+        await settle();
+        expect(client.getSnapshot().directory.status).toBe("error");
+      }
+      if (stage === "awaiting reachability") for (const fn of listeners) fn("unknown", "reachable");
+      for (const fn of listeners) fn("online", "reachable");
+      if (stage === "in flight") failure.reject(new Error("offline"));
+      await settle();
+      expect(sync).toHaveBeenCalledTimes(2);
+      expect(client.getSnapshot().directory.status).toBe("ready");
+      for (const fn of listeners) fn("online", "changed");
+      await settle();
+      expect(sync).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("requests directory recovery on network return when directory is not ready or connection is down", async () => {
     const listeners = new Set<

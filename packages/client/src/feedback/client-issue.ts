@@ -1,3 +1,4 @@
+import { homeWakeLabel } from "../connections/connection-notice.js";
 import { cantOpenText, leavingText } from "@opensteer/control-plane-protocol";
 import { companyGateReason } from "@opensteer/protocol";
 import {
@@ -638,6 +639,12 @@ export function presentConnectionGate(
 ): ClientIssuePresentation {
   const name = clientDisplayName(state.name, state.target);
   const subject = clientDisplayName(state.name, state.target, true);
+  if (state.homeWake && (!state.issue || state.issue.code === "connection"))
+    return {
+      title: homeWakeLabel(state) ?? "Opening your threads",
+      detail: null,
+      action: null,
+    };
   if (!state.showInterruption)
     return {
       title: presentConnectionStarting(state.name, state.target),

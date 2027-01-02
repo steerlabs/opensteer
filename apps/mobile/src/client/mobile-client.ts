@@ -245,6 +245,7 @@ export interface UnsentCounts {
 }
 
 export interface MobileClientOptions {
+  readonly backgroundSend?: (active: boolean) => void;
   readonly browsingChoiceStorage?: BrowserPreferencesStorage;
   readonly clearPhoneBrowser?: (id: DeploymentId) => void;
   readonly afterMessageSent?: () => void;
@@ -312,6 +313,8 @@ export interface MobileClientOptions {
  * afterwards means the route did not move while the operation was in flight.
  */
 export class MobileClient {
+  readonly #backgroundSend: MobileClientOptions["backgroundSend"];
+  activity = () => this.#connection?.activity?.();
   readonly portalOrigin: string | null;
   /** A build with an account service opens nothing until the phone is signed in to it. */
   readonly signInRequired: boolean;
@@ -473,6 +476,7 @@ export class MobileClient {
     this.portalOrigin = options.portalOrigin ?? null;
     this.signInRequired = options.accountOrigin !== null;
     this.#notificationPreviews = options.notificationPreviews ?? null;
+    this.#backgroundSend = options.backgroundSend;
     this.#lifecycle = options.lifecycle;
     this.#seed = options.seed ?? [];
     this.#iphoneApps = options.iphoneApps ?? null;
@@ -655,6 +659,7 @@ export class MobileClient {
       store: this.#authStore,
     });
     this.accountDirectory = new AccountDeploymentDirectoryService({
+      wakesHome: process.env.EXPO_PUBLIC_OPENSTEER_HOME_WAKE === "1",
       accountOrigin: options.accountOrigin,
       authorization: this.oauth,
       catalog: this.catalog,
@@ -760,7 +765,13 @@ export class MobileClient {
             (this.#attachedDeploymentId !== null &&
               this.#connection?.getSnapshot().phase !== "ready");
           if (needsDirectory) {
-            void this.directoryRefresh.request("network-online").catch(noop);
+            const restored =
+              process.env.EXPO_PUBLIC_OPENSTEER_HOME_WAKE === "1" &&
+              network === "online" &&
+              (previous !== "online" || path === "reachable");
+            void this.directoryRefresh
+              .request(restored ? "network-restored" : "network-online")
+              .catch(noop);
           }
         }),
       );
@@ -1922,6 +1933,17 @@ export class MobileClient {
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
     const connection = createConnectionController({
+      ...(process.env.EXPO_PUBLIC_OPENSTEER_HOME_WAKE === "1" &&
+      selected?.source.kind === "account" &&
+      this.cloudComputers.wakeHome
+        ? {
+            watchHomeSleep: (listen) =>
+              this.accountDirectory.onHomeSleep((ids) => listen(ids?.includes(id))),
+            homeWake: async () =>
+              this.accountDirectory.canWakeHome(id) ? this.cloudComputers.wakeHome!(id) : undefined,
+            ...(this.#backgroundSend ? { backgroundSend: this.#backgroundSend } : {}),
+          }
+        : {}),
       backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 1_500, offlineMaximumMs: 60_000 },
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),

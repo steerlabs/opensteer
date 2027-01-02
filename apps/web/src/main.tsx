@@ -1,3 +1,4 @@
+import { browserHomeWake } from "./host/bookmark.js";
 import { returnToPlace } from "./account/sign-in-stands.js";
 import { browserLiveness } from "./host/browser-liveness.js";
 import { browserHostAccess } from "./host/browser-host-access.js";
@@ -464,6 +465,7 @@ async function renderOpensteer(): Promise<void> {
         ]).then(([{ createBrowserHostClient }, access]) =>
           createBrowserHostClient({
             ...access,
+            ...(import.meta.env.VITE_OPENSTEER_HOME_WAKE === "1" ? browserHomeWake() : {}),
             realtimeLiveness: browserLiveness,
           }),
         ),

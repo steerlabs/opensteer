@@ -27,7 +27,7 @@ export const managedConnectorBinary = "/usr/local/bin/cloudflared";
  * A Cloud Computer's connector: `cloudflared` for its Opensteer's Connect route, run beside the
  * Host the way the Mac app runs it beside a Mac's Host. The Host asks the Account for the tunnel
  * token with its own deployment credential (`ensureManagedConnect`), hands it to `cloudflared` in
- * a file only it can read, points the tunnel at itself on loopback, and reports the connector's
+ * a file only it can read (only in the child environment for sleeping Homes), points the tunnel at itself on loopback, and reports the connector's
  * liveness to the Account every minute. Closing it (a superseded Host, a Host shutting down)
  * stops `cloudflared` and removes the token for good; the Account deletes the tunnel itself when
  * Opensteer moves, so a connector that somehow outlived its Host reaches nothing.
@@ -37,6 +37,9 @@ export class ManagedConnector {
     PersonalRemoteAccessService,
     "ensureManagedConnect" | "publishManagedProjection"
   >;
+  readonly #sleeping: boolean;
+  #saved: string | undefined;
+  #reopening = false;
   readonly #binaryPath: string;
   readonly #directory: string;
   readonly #localOrigin: string;
@@ -64,6 +67,7 @@ export class ManagedConnector {
     readonly directory: string;
     /** The Host on loopback, inside the VM: the only target the Account's tunnel accepts. */
     readonly localOrigin: string;
+    readonly sleeping?: boolean;
     readonly binaryPath?: string;
     readonly spawn?: typeof spawn;
     readonly fetch?: typeof globalThis.fetch;
@@ -73,6 +77,7 @@ export class ManagedConnector {
     readonly onError: (error: unknown) => void;
   }) {
     this.#remoteAccess = options.remoteAccess;
+    this.#sleeping = options.sleeping === true;
     this.#binaryPath = options.binaryPath ?? managedConnectorBinary;
     this.#directory = options.directory;
     this.#localOrigin = options.localOrigin;
@@ -83,8 +88,21 @@ export class ManagedConnector {
     this.#onError = options.onError;
   }
 
-  start(): void {
+  #published = false;
+  get ready() {
+    return (
+      this.#published && !!this.#child?.wasReady && !this.#offline && !this.#closing.signal.aborted
+    );
+  }
+
+  start(previous?: ManagedConnector): void {
     if (this.#closing.signal.aborted || this.#running || this.#timer) return;
+    // Only the closed connector of this running Home can hand its route to the next one.
+    if (this.#sleeping && previous && previous.#closing.signal.aborted && previous.#saved) {
+      this.#saved = previous.#saved;
+      previous.#saved = undefined;
+      this.#reopening = true;
+    }
     this.#schedule(0);
   }
 
@@ -102,10 +120,15 @@ export class ManagedConnector {
     if (this.#closing.signal.aborted) return;
     let startedAt: number | undefined;
     if (!this.#child) {
-      const credential = await this.#remoteAccess.ensureManagedConnect(this.#localOrigin);
+      const credential =
+        this.#reopening && this.#saved
+          ? { tunnelToken: this.#saved }
+          : await this.#remoteAccess.ensureManagedConnect(this.#localOrigin);
       // Not linked to its Account yet (a Cloud Computer before its claim): nothing to connect.
       if (!credential || this.#closing.signal.aborted) return;
+      if (this.#sleeping) this.#saved = credential.tunnelToken;
       await this.#launch(credential.tunnelToken);
+      this.#published = false;
       this.#offline = 0;
       startedAt = Date.now();
     }
@@ -120,6 +143,16 @@ export class ManagedConnector {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (this.#closing.signal.aborted) return;
+    if (this.#reopening) {
+      this.#reopening = false;
+      if (!ready || !this.#child) {
+        this.#saved = undefined;
+        this.#onError(new Error("The saved route did not connect. Asking Account for a new one."));
+        await this.#stop();
+        this.#again = true;
+        return;
+      }
+    }
     // A pause can outlast the tunnel token while the same Host keeps running.
     this.#offline = ready ? 0 : this.#offline + 1;
     if (this.#child && this.#offline >= 2) {
@@ -127,13 +160,16 @@ export class ManagedConnector {
       return this.tick();
     }
     await this.#remoteAccess.publishManagedProjection(ready ? "ready" : "offline");
+    this.#published = ready;
   }
 
   async close(): Promise<void> {
     this.#closing.abort();
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
-    await this.#running?.catch(() => undefined);
+    // A live sleeping connector may be publishing to an absent Account. Its child
+    // is already known and tick cannot start another one after the abort.
+    if (!this.#sleeping || !this.#child) await this.#running?.catch(() => undefined);
     await this.#stop();
   }
 
@@ -154,7 +190,7 @@ export class ManagedConnector {
   async #launch(tunnelToken: string): Promise<void> {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const tokenFile = this.#tokenFile();
-    await writeFile(tokenFile, tunnelToken, { mode: 0o600 });
+    if (!this.#sleeping) await writeFile(tokenFile, tunnelToken, { mode: 0o600 });
     const metricsPort = await freeLoopbackPort();
     const child = this.#spawn(
       this.#binaryPath,
@@ -171,14 +207,16 @@ export class ManagedConnector {
         "--metrics",
         `127.0.0.1:${metricsPort}`,
         "run",
-        "--token-file",
-        tokenFile,
+        ...(this.#sleeping ? [] : ["--token-file", tokenFile]),
       ],
       {
         cwd: this.#directory,
-        env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
+        env: {
+          PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+          ...(this.#sleeping ? { TUNNEL_TOKEN: tunnelToken } : {}),
+        },
         shell: false,
-        stdio: ["ignore", "ignore", "inherit"],
+        stdio: ["ignore", "ignore", this.#sleeping ? "ignore" : "inherit"],
       },
     );
     const running = { process: child, metricsPort, wasReady: false };

@@ -118,6 +118,8 @@ export const cloudComputerCopy = {
   "cloud.personal.keepRunning": "Keep computer running",
   "cloud.linux.stopWorkers":
     "Shutting down stops and erases all running extra computers. Unsaved work will be lost.",
+  "cloud.personal.stopSandboxes":
+    "Shutting down stops running sandboxes and closes their open programs. Sleeping sandboxes stay asleep, and saved files stay.",
   "cloud.personal.canSleep":
     "You can still use Opensteer and your other devices when this computer sleeps.",
   "cloud.personal.stayStopped":
@@ -126,11 +128,17 @@ export const cloudComputerCopy = {
     "Suspend Opensteer and stop all work on this Cloud Computer. To keep your other devices connected, choose Shut down instead.",
   "cloud.personal.suspendConfirm":
     "This stops running work, closes sessions and erases any extra computers. You can lose unsaved work. Connected agents lose access until you resume.",
+  "cloud.personal.suspendConfirmSandboxes":
+    "This stops running work, closes sessions and stops running sandboxes. Sleeping sandboxes stay asleep, and saved files stay. You can lose unsaved work. Connected agents lose access until you resume.",
   // For a computer that has no extra ones.
   "cloud.personal.suspendConfirmAlone":
     "This stops running work and closes sessions. You can lose unsaved work. Connected agents lose access until you resume.",
   "cloud.personal.delete":
     "Your Ubuntu computer, its installed apps, files and extra computers will be deleted. Save any work you need to another computer first.",
+  "cloud.personal.deletePlan":
+    "Your main computer, its installed apps, files and sandboxes will be deleted. Save any work you need to another computer first.",
+  "cloud.personal.deletePlanAlone":
+    "Your main computer, its installed apps and files will be deleted. Save any work you need to another computer first.",
   "cloud.plan.restart": "Restart subscription",
   "cloud.plan.restartDetail": "Restart billing for your existing Cloud Computer.",
   "cloud.plan.restartReturns":
@@ -504,6 +512,18 @@ export function personalComputerPower(workspace: LinuxWorkspace, canRestart = fa
 export function cloudComputerSuspendWarning(computer: CloudComputerView): string {
   const workspace = computer.status === "ready" ? computer.workspace : undefined;
   const risk = sharedFolderPowerWarning(workspace);
+  if (workspace?.plan) {
+    const hasSandboxes =
+      workspace.plan.sandbox.included > 0 ||
+      workspace.activeWorkers > 0 ||
+      Boolean(workspace.plan.sandboxes?.length);
+    const warning = cloudWords(
+      hasSandboxes
+        ? "cloud.personal.suspendConfirmSandboxes"
+        : "cloud.personal.suspendConfirmAlone",
+    );
+    return risk ? `${warning} ${risk}` : warning;
+  }
   const alone = workspace
     ? workspace.workerLimit === 0 && workspace.activeWorkers === 0
     : computer.given === true &&
@@ -518,6 +538,35 @@ export function cloudComputerSuspendWarning(computer: CloudComputerView): string
         : "cloud.personal.suspendConfirm",
   );
   return risk ? `${warning} ${risk}` : warning;
+}
+
+/** What shutting down stops on extra computers or sandboxes. */
+export function cloudComputerStopWorkersWarning(
+  workspace: LinuxWorkspace,
+  personal = false,
+): string {
+  if (workspace.plan) return cloudWords("cloud.personal.stopSandboxes");
+  return personal
+    ? "Shutting down stops the extra computers and discards their unfinished work."
+    : cloudWords("cloud.linux.stopWorkers");
+}
+
+/** What deleting a Cloud Computer removes from Linux / main computer. */
+export function cloudComputerDeleteWarning(computer: {
+  readonly personalLinux?: boolean | undefined;
+  readonly workspace?: LinuxWorkspace | undefined;
+}): string {
+  const plan = computer.workspace?.plan;
+  if (plan) {
+    const hasSandboxes =
+      plan.sandbox.included > 0 ||
+      Boolean(computer.workspace?.activeWorkers) ||
+      Boolean(plan.sandboxes?.length);
+    return cloudWords(
+      hasSandboxes ? "cloud.personal.deletePlan" : "cloud.personal.deletePlanAlone",
+    );
+  }
+  return cloudWords(computer.personalLinux ? "cloud.personal.delete" : "cloud.delete.linux");
 }
 
 /** Hide an old observation when another setting or newer state takes priority. */

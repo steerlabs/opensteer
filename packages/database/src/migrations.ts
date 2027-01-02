@@ -2093,6 +2093,13 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              "0277_home_recovery": {
+                async up(database) {
+                  await sql`
+                    alter table main_computer add column recover_home boolean not null default false;
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

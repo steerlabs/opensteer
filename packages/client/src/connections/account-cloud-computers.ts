@@ -27,6 +27,7 @@ import { classifyClientFailure } from "./operation-error.js";
  * reach a screen however many processes the call crossed.
  */
 export interface CloudComputerAccount {
+  wakeHome?(deploymentId: string): Promise<unknown>;
   read(): Promise<DesktopCloudComputerReadResult>;
   act(input: DesktopCloudComputerActInput): Promise<DesktopCloudComputerActResult>;
 }
@@ -66,6 +67,12 @@ export class AccountCloudComputerClient implements CloudComputerAccount {
     this.#transport = options.transport;
   }
 
+  async wakeHome(deploymentId: string) {
+    return this.#transport?.accountRequest("/v1/account/cloud-computers/wake-home", {
+      method: "POST",
+      body: JSON.stringify({ deploymentId }),
+    });
+  }
   async read(): Promise<DesktopCloudComputerReadResult> {
     const transport = this.#transport;
     if (!transport) return { ok: false, failure: { kind: "unavailable", message: unavailable } };

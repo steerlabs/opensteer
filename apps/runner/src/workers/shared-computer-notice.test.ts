@@ -155,6 +155,12 @@ describe("sharedComputerNotice", () => {
     },
   );
 
+  it("omits pcc size big on a computer with a monthly plan", () => {
+    const notice = sharedComputerNotice(true, true, undefined, true);
+    expect(notice).not.toContain("pcc size big");
+    expect(sharedComputerNotice(true, true, undefined, false)).toContain("pcc size big");
+  });
+
   it.runIf(process.platform === "linux")(
     "the command it names keeps the exit code and is not held by a daemon left behind",
     () => {

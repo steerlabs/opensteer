@@ -107,15 +107,51 @@ confirm_release() {
   ' "$manifest.check" >/dev/null
 }
 
+# Each side publishes its own marker before checking the other. If the checks
+# overlap both can defer, but neither can start after seeing the other's marker.
+idle_update() {
+  local out='' status=0
+  out=$(compose exec -T host sh -ec '
+    cd "${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}"
+    if [ "$1" = installed ]; then rm -f idle-update-wanted; exit; fi
+    if [ "$1" = finished ]; then rm -f idle-updating; exit; fi
+    if [ "$1" = scheduled-update ]; then
+      # With no quiet hour in three days it goes on at any hour, as on every other Home.
+      if ! { test -s idle-update-until && test "$(cat idle-update-until)" -gt "$(date -u +%s)"; } &&
+        [ -z "$(find idle-update-wanted -mmin +4320 2>/dev/null)" ]; then
+        [ -e idle-update-wanted ] || touch idle-update-wanted
+        printf "%s\n" "opensteer-idle-defer"
+        exit 75
+      fi
+    fi
+    touch idle-updating
+    if [ -e idle-sleep ]; then
+      rm -f idle-updating
+      printf "%s\n" "opensteer-idle-defer"
+      exit 75
+    fi
+  ' sh "$1") || status=$?
+  if ((status == 0)); then return 0; fi
+  if ((status == 75)) && [[ $out == opensteer-idle-defer ]]; then return 75; fi
+  # A stopped or crashing Host cannot answer the window check; let the update repair it.
+  return 0
+}
+
 # update_home [MANIFEST.json]: the Home's next release, prepared whole in its own directory beside
 # the running one (nothing outside it is written), then switched to by cutover.
 update_home() (
   [[ $# -le 2 ]] || fail "Usage: opensteer-home update [MANIFEST.json]"
+  local idle_marked=false idle_configured=false
   local offered_at='' stopped_trial=false
   local feed old_version new_version bundle_version change identity remembered since why first unit pod offline=1 old_suffix='' pinned=false unwritten='The release could not be written. Nothing was changed.'
   if [[ -f "$home_dir/managed" ]]; then
     pinned=true
     [[ $# == 1 ]] || fail 'Managed Homes update only to the release their Opensteer account names.'
+  fi
+  if $pinned && grep -Eq "^OPENSTEER_IDLE_HOME=['\"]?(dep_|all['\"]?$)" "$home_dir/config.env"; then
+    idle_configured=true
+    # The release lock belongs to us. Clean up after an updater killed before its EXIT trap.
+    idle_update finished || :
   fi
   old_suffix=$(configured_app_host_suffix 2>/dev/null || :)
   from=$(current_release) || fail 'This Home has no current release.'
@@ -129,6 +165,7 @@ update_home() (
   # Remember where the check started until it has a result. A successful check
   # with no switch (e.g. a 304) need not write another result.
   trap 'if (($? == 0)) && ! $prepared; then : > "$home_dir/update.recorded"; fi
+        if $idle_marked; then idle_update finished || :; fi
         rm -f -- "$manifest"*; if ! $prepared && [[ -n $to ]]; then prune_releases "$to"; fi' EXIT
   note_update_check "$from" "$old_version"
   if [[ $# == 2 ]]; then
@@ -188,6 +225,16 @@ update_home() (
       echo "Release $new_version is older than the running $old_version: updating, as asked by hand."
       ;;
   esac
+
+  if $idle_configured; then
+    local idle_status=0
+    idle_update "$1" || idle_status=$?
+    if ((idle_status == 75)); then
+      echo "Waiting for a quiet update window."
+      return 0
+    fi
+    idle_marked=true
+  fi
 
   # shellcheck source=deploy/home/backup.sh
   source "$release_dir/backup.sh"
@@ -321,6 +368,7 @@ update_home() (
         record_update_result failed "$old_version" "$new_version" "${since:-}" "$why"
         fail "Home $new_version is current but did not start cleanly. It may have taken work. Keep its database and fix this release or install a newer one."
       fi
+      if $idle_configured; then idle_update installed || :; fi
       echo "Updated Home to $new_version."
       if ((status == 4)); then
         record_update_result updated "$old_version" "$new_version"

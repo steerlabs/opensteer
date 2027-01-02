@@ -26,7 +26,11 @@ import {
   providerRetryLabel,
 } from "@opensteer/client/host";
 import { presentMessageDelivery } from "@opensteer/client/feedback";
-import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/react";
+import {
+  useClientConnection,
+  useClientConnectionName,
+  useMainComputerAway,
+} from "@opensteer/client/react";
 import {
   assistantByline,
   incomingMessageAction,
@@ -1914,6 +1918,7 @@ function OwnMessage(props: {
   const connection = useSelectedHostClient()?.connection ?? null;
   const computer = useClientConnectionName(connection);
   const away = useMainComputerAway(connection);
+  const waking = useClientConnection(props.entry.localDelivery ? connection : null)?.homeWake;
   const { entry } = props;
   const history = useMessageHistory(entry);
   const { onEdit, onFork } = useMemo(() => {
@@ -1965,7 +1970,11 @@ function OwnMessage(props: {
       since={Number.isNaN(since) ? Date.now() : since}
       style={styles.ownStack}
       unconfirmed={unconfirmed}
-      waiting={away?.waiting}
+      waiting={
+        waking
+          ? "Queued · Keep Opensteer open to send now, or it will send next time you open it."
+          : away?.waiting
+      }
     >
       <MessagePages pages={entry.pages ?? []} />
       <MessagePlaces places={entry.places ?? []} />

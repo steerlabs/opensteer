@@ -333,6 +333,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     "0274_message_search_words",
     keptServicesMigrationName,
     agentBrowserMigrationName,
+    "0277_home_recovery",
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).
   expect(new Set(names).size).toBe(names.length);

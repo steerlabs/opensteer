@@ -1,4 +1,5 @@
 import {
+  cloudComputerStopWorkersWarning,
   cloudWords,
   linuxAvailabilityDetail,
   linuxKeepStoppedDetail,
@@ -111,7 +112,10 @@ export function LinuxWorkspaceSettings({
   const actionClass = power ? "" : "linux-workspace-action";
   const keepRunning = power?.keepRunning ?? "Keep Linux running";
   const availability =
-    power && (power.tone === "good" || sleeping || given || waiting)
+    !workspace.plan &&
+    !(alwaysOn && workspace.aloneUsedUpUntil) &&
+    power &&
+    (power.tone === "good" || sleeping || given || waiting)
       ? sleeping && !alwaysOn
         ? "Turning this on wakes it and keeps it running."
         : "Keeps it awake even when nobody uses it."
@@ -164,9 +168,22 @@ export function LinuxWorkspaceSettings({
       {power?.stop ?? "Stop Linux"}
     </button>
   );
+  const planHasSandboxes =
+    workspace.plan &&
+    (workspace.plan.sandbox.included > 0 ||
+      activeWorkers > 0 ||
+      Boolean(workspace.plan.sandboxes?.length));
   return (
     <SettingsGroup
-      heading={personalLinux ? "Your agents’ computer" : "Linux workspace"}
+      heading={
+        workspace.plan
+          ? planHasSandboxes
+            ? "Main computer and sandboxes"
+            : "Main computer"
+          : personalLinux
+            ? "Your agents’ computer"
+            : "Linux workspace"
+      }
       headingId="linux-workspace"
     >
       <SettingsRow
@@ -561,11 +578,7 @@ export function LinuxWorkspaceSettings({
           </p>
           {risk ? <p>{risk}</p> : null}
           {activeWorkers > 0 ? (
-            <p role="status">
-              {personalLinux
-                ? "Shutting down stops the extra computers and discards their unfinished work."
-                : cloudWords("cloud.linux.stopWorkers")}
-            </p>
+            <p role="status">{cloudComputerStopWorkersWarning(workspace, personalLinux)}</p>
           ) : null}
         </Dialog>
       ) : null}

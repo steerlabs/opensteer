@@ -1,4 +1,4 @@
-import type { ClientConnection } from "@opensteer/client/connections";
+import { homeWakeLabel, type ClientConnection } from "@opensteer/client/connections";
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { connectionIssueKey, shellIssue } from "./connection-live.js";
@@ -43,8 +43,10 @@ export function useBarConnectionStatus(
 ): BarConnectionStatus | null {
   const last = useRef<BarConnectionStatus | null>(null);
   const read = useCallback(() => {
-    const next =
-      connection === null
+    const wake = connection && homeWakeLabel(connection.getSnapshot());
+    const next = wake
+      ? { key: "home-wake", label: wake, offline: false, retry: false }
+      : connection === null
         ? null
         : barConnectionStatus(shellIssue(connection.getSnapshot(), connection));
     const shown = last.current;

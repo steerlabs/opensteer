@@ -85,6 +85,38 @@ const personalDiscovery: HostDiscoveryDocument = {
   },
 };
 describe("AccountDeploymentDirectoryService", () => {
+  it("learns which Homes may sleep from ordinary directory answers and forgets an absent hint", async () => {
+    let advertised = true;
+    const session = new AbortController();
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization("Bearer account", session),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      wakesHome: true,
+      fetch: async (input) => {
+        const url = String(input);
+        expect(url).not.toContain("wakesHome");
+        const r = json({ deployments: [] }, url);
+        if (advertised) r.headers.set("x-opensteer-home-sleep", deploymentId);
+        return r;
+      },
+    });
+    expect(service.canWakeHome(deploymentId)).toBeUndefined();
+    const changes = vi.fn();
+    const unsubscribe = service.onHomeSleep(changes);
+    await service.sync();
+    expect(changes).toHaveBeenLastCalledWith([deploymentId]);
+    expect(service.canWakeHome(deploymentId)).toBe(true);
+    expect(service.canWakeHome("mac")).toBe(false);
+    advertised = false;
+    await service.sync();
+    expect(service.canWakeHome(deploymentId)).toBe(false);
+    expect(changes).toHaveBeenLastCalledWith([]);
+    session.abort();
+    expect(service.canWakeHome(deploymentId)).toBeUndefined();
+    expect(changes).toHaveBeenLastCalledWith(undefined);
+    unsubscribe();
+  });
   it("uses Account metadata only as a hint and stores a separately verified Host", async () => {
     const reconcileAccountDeployments = vi.fn();
     const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

@@ -10,6 +10,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerEntryDetail,
   cloudComputerDeleteInput,
+  cloudComputerDeleteWarning,
   cloudComputerWebsite,
   cloudComputerSuspendDetail,
   cloudWords,
@@ -178,6 +179,26 @@ export function CloudComputerPage() {
           lead={cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead")}
         />
       )}
+      {"computer" in screen && screen.computer.renewalNotice ? (
+        <Notice live tone="caution">
+          <span>
+            {screen.computer.renewalNotice}{" "}
+            {portalOrigin ? (
+              <button
+                type="button"
+                className="settings-link"
+                onClick={() =>
+                  void openWebsite(cloudComputerWebsite(portalOrigin, "account")).catch(
+                    () => undefined,
+                  )
+                }
+              >
+                Account
+              </button>
+            ) : null}
+          </span>
+        </Notice>
+      ) : null}
       {screen.kind === "loading" ? <p role="status">{cloudWords("cloud.loading")}</p> : null}
       {screen.kind === "failed" ? (
         <AccountFailure
@@ -733,10 +754,7 @@ function ComputerStatus({
               cloudWords("cloud.delete.given")
             ) : (
               <>
-                {computer.personalLinux
-                  ? "Your Ubuntu computer, installed apps, files and extra computers will be deleted. Save any work you need to another computer first."
-                  : cloudWords("cloud.delete.linux")}{" "}
-                {cloudWords("cloud.delete.details")}
+                {cloudComputerDeleteWarning(computer)} {cloudWords("cloud.delete.details")}
               </>
             )}
           </p>

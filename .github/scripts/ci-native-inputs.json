@@ -588,6 +588,8 @@
     "apps/host/src/runtime/development-database.ts",
     "apps/host/src/runtime/execution-leases.ts",
     "apps/host/src/runtime/fetch-until.ts",
+    "apps/host/src/runtime/home-demand.ts",
+    "apps/host/src/runtime/home-idle.ts",
     "apps/host/src/runtime/home-kind.ts",
     "apps/host/src/runtime/home-migrations.ts",
     "apps/host/src/runtime/host-stop.ts",

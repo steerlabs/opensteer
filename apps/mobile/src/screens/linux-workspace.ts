@@ -1,4 +1,5 @@
 import {
+  cloudComputerStopWorkersWarning,
   cloudWords,
   linuxAvailabilityDetail,
   linuxKeepStoppedDetail,
@@ -245,13 +246,15 @@ export function linuxWorkspaceSection(
 
   const workers = workersView(workspace, given ? "given" : "linux");
   if (workers) {
+    const label = workers.title ?? workersTitle;
+    const offTitle = workers.offTitle ?? "Turn off extra computers";
     const flip = () => {
       if (workers.change) change(workers.change);
     };
     rows.push({
       key: "workers",
       kind: "toggle",
-      label: workersTitle,
+      label,
       value: workers.on,
       disabled: pending || !workers.change,
       // The phone can't change the limit, so it says what can.
@@ -268,12 +271,20 @@ export function linuxWorkspaceSection(
         if (value === workers.on) return;
         if (!workers.warning) flip();
         else
-          Alert.alert("Turn off extra computers?", workers.warning, [
+          Alert.alert(`${offTitle}?`, workers.warning, [
             { text: "Cancel", style: "cancel" },
             { text: "Turn off", style: "destructive", onPress: flip },
           ]);
       },
     });
+    for (const box of workers.sandboxes ?? []) {
+      rows.push({
+        key: `sandbox-${box.name}`,
+        kind: "text",
+        label: `${box.name} · ${box.status}`,
+        detail: box.detail,
+      });
+    }
   }
   if (!resting && (state === "stopped" || failed)) {
     rows.push({
@@ -311,7 +322,7 @@ export function linuxWorkspaceSection(
             power?.warning ??
               "Save your work first. This closes programs and SSH sessions. You can lose unsaved work. Opensteer tasks will wait for you to start Linux.",
             ...(risk ? [risk] : []),
-            ...(activeWorkers ? [cloudWords("cloud.linux.stopWorkers")] : []),
+            ...(activeWorkers ? [cloudComputerStopWorkersWarning(workspace, false)] : []),
           ].join("\n\n"),
           [
             { text: "Cancel", style: "cancel" },
@@ -339,9 +350,20 @@ export function linuxWorkspaceSection(
       },
     });
   }
+  const planHasSandboxes =
+    workspace.plan &&
+    (workspace.plan.sandbox.included > 0 ||
+      activeWorkers > 0 ||
+      Boolean(workspace.plan.sandboxes?.length));
   return {
     key: "linux-workspace",
-    title: personalLinux ? cloudWords("cloud.personal.power") : "Linux workspace",
+    title: workspace.plan
+      ? planHasSandboxes
+        ? "Main computer and sandboxes"
+        : "Main computer"
+      : personalLinux
+        ? cloudWords("cloud.personal.power")
+        : "Linux workspace",
     rows,
   };
 }

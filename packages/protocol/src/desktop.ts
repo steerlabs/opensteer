@@ -2668,6 +2668,11 @@ export interface OpensteerDesktopBridge {
   /** The person's Cloud Computers, from the Account this app is signed in to. */
   cloudComputerRead?(): Promise<DesktopCloudComputerReadResult>;
   /** Changes a Cloud Computer or its workspace settings, including worker access. */
+  watchHomeSleep?(
+    deploymentId: DeploymentId,
+    listen: (sleeps: boolean | undefined) => void,
+  ): () => void;
+  wakeHome?(deploymentId: DeploymentId): Promise<unknown>;
   cloudComputerAct?(input: DesktopCloudComputerActInput): Promise<DesktopCloudComputerActResult>;
   onPersonalTabCommand(listener: (command: DesktopPersonalTabCommand) => void): () => void;
   onAppLink?(listener: (link: DesktopAppLink) => void): () => void;

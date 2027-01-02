@@ -513,6 +513,8 @@ export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateRead
 };
 
 export interface HostServerDependencies {
+  readonly retryPortal?: string | undefined;
+  readonly idleClient?: (passive: object | null) => void;
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
   /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
@@ -1136,6 +1138,7 @@ export async function createHostServer(
       ),
     );
   registerSessionExchangeRoute(app, {
+    retryPortal: dependencies.retryPortal,
     personalRemoteAccess: dependencies.personalRemoteAccess?.service,
   });
   registerAgentCdpBridge(app, dependencies.browser, dependencies.runToolTokens);
@@ -4408,6 +4411,9 @@ export async function createHostServer(
       const { accountGrantId } = authenticated;
       try {
         attachPersonalSocket({
+          onAttach: (passive) => {
+            dependencies.idleClient?.(passive ? socket : null);
+          },
           accountGrantId,
           socket,
           dispatchSend: socketSends(app, request),
@@ -4561,6 +4567,7 @@ export async function createHostServer(
         auth: dependencies.authenticator,
         secureCookies: new URL(dependencies.authenticator.publicOrigin).protocol === "https:",
       },
+      dependencies.retryPortal,
     );
   installRunnerIngressUpgradeGuard(app);
   appGateway.installUpgrades(app);

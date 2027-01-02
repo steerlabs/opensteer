@@ -23,7 +23,7 @@ export function computerViewMethods(
   | "listComputerAppWindows"
   | "retainComputerView"
 > &
-  Pick<ComputerViewRetainers, "clear" | "setConnected"> {
+  Pick<ComputerViewRetainers, "clear" | "setConnected" | "watching"> {
   const requireAuthority = (started: number) => {
     if (started !== authority())
       throw new HostClientRequestError({
@@ -69,6 +69,7 @@ export function computerViewMethods(
   );
   return {
     clear: () => retainers.clear(),
+    watching: () => retainers.watching(),
     setConnected: (connected) => retainers.setConnected(connected),
     retainComputerView: (viewId, generation, options = {}) =>
       retainers.retain(viewId, generation, options.visible ?? true),
