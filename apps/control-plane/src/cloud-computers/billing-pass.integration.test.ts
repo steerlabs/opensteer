@@ -338,18 +338,22 @@ integration("the billing pass", () => {
     const { id, order, deadline } = await failRenewal();
     f.now = deadline;
     stripe.voidInvoice.mockImplementationOnce(async () => {
-      expect((await row(id)).billingEnding).toBe(true);
       subscriptions.set(order.subscription, {
         ...order.details,
         latest_invoice: { ...open, status: "void" },
       });
       throw new Error("Lost void");
     });
-    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("Lost void");
+    stripe.cancel.mockRejectedValueOnce(new Error("No answer"));
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("No answer");
+    // The transaction that attempted the void rolled back. The decision
+    // must already be visible, even though Stripe now reports active.
     expect((await row(id)).billingEnding).toBe(true);
+    expect(subscriptions.get(order.subscription)?.status).toBe("active");
     await cloud.reconcileBilling(failed);
     expect(await row(id)).toMatchObject({ state: "suspended", billingEnding: false });
-    expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
+    expect(subscriptions.get(order.subscription)?.status).toBe("canceled");
+    expect(stripe.cancel).toHaveBeenCalledTimes(2);
   });
 
   it("stops collection even when Stripe repeatedly refuses the void", async () => {
