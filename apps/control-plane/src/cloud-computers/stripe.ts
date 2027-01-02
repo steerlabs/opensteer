@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import type {
   ControlPlaneAccountId,
@@ -158,7 +158,11 @@ const refundRecord = z.object({
   metadata: z.record(z.string(), z.string()),
 });
 const refundList = z.object({ has_more: z.boolean(), data: z.array(refundRecord) });
-const customerRecord = z.object({ id: z.string(), deleted: z.boolean().optional() });
+const customerRecord = z.object({
+  id: z.string(),
+  deleted: z.boolean().optional(),
+  email: z.string().nullish(),
+});
 const customerSubscriptions = z.object({
   has_more: z.boolean(),
   data: z.array(z.object({ id: subscriptionId, status: z.string() })),
@@ -197,6 +201,7 @@ const price = z.object({
   active: z.boolean(),
   currency: z.string(),
   unit_amount: z.number().int().nullable(),
+  tax_behavior: z.string().nullish(),
   recurring: z
     .object({
       interval: z.string(),
@@ -269,12 +274,29 @@ export interface CheckoutInput {
   readonly expiresAt?: Date;
 }
 
+/**
+ * Stripe answered, and not with what was asked for. After a 5xx nobody knows whether it was done, and
+ * Stripe says the same again to every repeat under that name.
+ */
+export class StripeRefused extends ControlPlaneError {
+  readonly unsure: boolean;
+  constructor(status: number) {
+    super("unavailable", "Stripe billing is temporarily unavailable", {
+      reason: "cloud-computer-billing-problem",
+    });
+    this.unsure = status >= 500;
+  }
+}
+
+/** How Stripe's tax meets a price: added to it, or within it. */
+export type StripeTax = false | "added" | "included";
+
 interface StripeOptions {
   readonly key: string;
   readonly returnUrl: URL;
   readonly baseUrl?: URL;
   /** Has Stripe work out tax; the Account must be registered for it there. */
-  readonly tax?: boolean;
+  readonly tax?: StripeTax;
 }
 
 export class CloudComputerStripe {
@@ -355,6 +377,14 @@ export class CloudComputerStripe {
         "The configured Stripe price does not match the Cloud Computer offer",
       );
     }
+    const { tax } = this.#options;
+    if (!tax) return;
+    // Otherwise every card page would fail after its place was held, or ask for another amount.
+    if (actual.tax_behavior !== (tax === "added" ? "exclusive" : "inclusive"))
+      throw new ControlPlaneError("unavailable", "The Stripe price does not say how tax is added");
+    const settings = await this.#request("tax/settings", z.object({ status: z.string() }));
+    if (settings.status !== "active")
+      throw new ControlPlaneError("unavailable", "Stripe Tax is not ready");
   }
 
   async findCheckout(input: {
@@ -520,7 +550,9 @@ export class CloudComputerStripe {
           amount: String(item.amount_paid),
           "metadata[opensteer_invoice_payment]": item.id,
         },
-        `cloud-computer-refund:${item.id}:${matching[0]?.id ?? "first"}`,
+        // Another name each hour: a failure that Stripe remembers must not hold the money back for a
+        // day. It can't be sent twice, as it is all there is.
+        `cloud-computer-refund:${item.id}:${matching[0]?.id ?? "first"}:${new Date().toISOString().slice(0, 13)}`,
       );
       settled = refund.status === "succeeded" && refund.amount === item.amount_paid && settled;
     }
@@ -555,40 +587,42 @@ export class CloudComputerStripe {
     return true;
   }
 
+  /** Says only what stays the same, as Stripe refuses a repeat under one name that differs. */
   async createCustomer(input: {
     readonly accountId: ControlPlaneAccountId;
     readonly requestKey: string;
-    readonly email: string | undefined;
   }): Promise<string> {
-    const { accountId, email = "", requestKey } = input;
     const customer = await this.#request(
       "customers",
       z.object({ id: customerId }),
-      { ...(email ? { email } : {}), "metadata[account_id]": accountId },
-      // Stripe refuses a repeat that says something else, so an address that changed is another one.
-      `account-customer:${requestKey}:${createHash("sha256").update(email).digest("hex").slice(0, 16)}`,
+      { "metadata[account_id]": input.accountId },
+      `account-customer:${input.requestKey}`,
     );
     return customer.id;
   }
 
-  async customerExists(id: string): Promise<boolean> {
-    const customer = await this.#request(`customers/${customerId.parse(id)}`, customerRecord);
+  /** Whether the customer is still there. Its receipts go to the address the Account has now. */
+  async keepCustomer(id: string, email: string | undefined): Promise<boolean> {
+    const path = `customers/${customerId.parse(id)}`;
+    const customer = await this.#request(path, customerRecord);
     if (customer.id !== id)
       throw new ControlPlaneError("unavailable", "Stripe returned another customer");
-    return customer.deleted !== true;
+    if (customer.deleted === true) return false;
+    if (email && customer.email !== email) await this.#request(path, customerRecord, { email });
+    return true;
   }
 
-  /** The customer made for an Account. Stripe's search can lag by minutes, at worst an hour. */
-  async findCustomer(accountId: ControlPlaneAccountId): Promise<string | undefined> {
+  /** The customers made for an Account. Stripe's search can lag by minutes, at worst an hour. */
+  async findCustomers(accountId: ControlPlaneAccountId): Promise<string[]> {
     const query = new URLSearchParams({
       query: `metadata['account_id']:'${ControlPlaneAccountIdSchema.parse(accountId)}'`,
-      limit: "1",
+      limit: "100",
     });
     const found = await this.#request(
       `customers/search?${query}`,
       z.object({ data: z.array(z.object({ id: customerId })) }),
     );
-    return found.data[0]?.id;
+    return found.data.map(({ id }) => id);
   }
 
   async cancel(id: string): Promise<void> {
@@ -629,11 +663,12 @@ export class CloudComputerStripe {
       );
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        throw new ControlPlaneError("unavailable", "Stripe did not accept the billing request");
+        throw new StripeRefused(response.status);
       }
       const bytes = await readBoundedResponse(response, { maximumBytes: 512 * 1024, signal });
       return schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-    } catch {
+    } catch (error) {
+      if (error instanceof StripeRefused) throw error;
       throw new ControlPlaneError("unavailable", "Stripe billing is temporarily unavailable", {
         reason: "cloud-computer-billing-problem",
       });
@@ -654,8 +689,8 @@ export type StripeBilling = Pick<
   | "refundCheckout"
   | "deleteIdleCustomer"
   | "createCustomer"
-  | "customerExists"
-  | "findCustomer"
+  | "keepCustomer"
+  | "findCustomers"
   | "validatePortal"
 >;
 

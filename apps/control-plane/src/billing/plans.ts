@@ -41,8 +41,9 @@ export type BillingPlan = z.infer<typeof PlanSchema>;
 
 const different = (values: readonly string[]) => new Set(values).size === values.length;
 export const BillingOfferSchema = z.strictObject({
-  /** Whether Stripe works out tax and adds it on its page, which then asks for an address. */
-  tax: z.boolean(),
+  /** Whether Stripe works out tax, added to the prices or within them. Its page then asks for an
+   * address. */
+  tax: z.union([z.literal(false), z.enum(["added", "included"])]),
   /** What can be paid for, also what is no longer sold. */
   plans: z
     .array(PlanSchema)
@@ -52,5 +53,10 @@ export const BillingOfferSchema = z.strictObject({
       (plans) => different(plans.map(({ product, id }) => `${product}:${id}`)),
       "Two plans of one product have the same id",
     )
-    .refine((plans) => different(plans.map(({ priceId }) => priceId)), "Two plans have one price"),
+    .refine((plans) => different(plans.map(({ priceId }) => priceId)), "Two plans have one price")
+    // One customer can't pay two subscriptions in different currencies at Stripe.
+    .refine(
+      (plans) => new Set(plans.map(({ currency }) => currency)).size === 1,
+      "Two plans have different currencies",
+    ),
 });

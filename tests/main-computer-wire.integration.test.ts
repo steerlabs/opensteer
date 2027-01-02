@@ -145,7 +145,12 @@ const unusedStripe: StripeBilling = {
   },
   cancel: async () => undefined,
   refundCheckout: async () => false,
-  deleteIdleCustomer: async () => undefined,
+  deleteIdleCustomer: async () => true,
+  createCustomer: async () => {
+    throw new Error("Stripe createCustomer is unused in wire test");
+  },
+  keepCustomer: async () => true,
+  findCustomers: async () => [],
   portal: async () => {
     throw new Error("Stripe portal is unused in wire test");
   },

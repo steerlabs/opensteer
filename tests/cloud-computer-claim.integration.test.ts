@@ -272,7 +272,10 @@ const stripe = {
     payment: undefined,
   }),
   refundCheckout: async () => true,
-  deleteIdleCustomer: async () => {},
+  deleteIdleCustomer: async () => true,
+  createCustomer: async ({ accountId }) => `cus_${accountId.replaceAll("-", "")}`,
+  keepCustomer: async () => true,
+  findCustomers: async () => [],
   findCheckout: async () => undefined,
   cancel: async () => {
     if (stripeUnavailable) throw new Error("Stripe is unavailable");

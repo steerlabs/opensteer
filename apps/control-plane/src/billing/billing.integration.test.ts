@@ -8,6 +8,7 @@ import {
 } from "../cloud-computers/cloud-computers.test-support.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { billingSql } from "./migration.js";
+import { StripePaidCheckoutSchema, StripeRefused } from "../cloud-computers/stripe.js";
 import { Billing } from "./billing.js";
 import type { BillingPlan } from "./plans.js";
 
@@ -18,11 +19,11 @@ const failed = (error: unknown) => {
 
 integration("what the products share of billing", () => {
   const f = cloudComputerFixture({ maxConnections: 8 });
-  const { cloud, database: db, stripe } = f;
+  const { cloud, database: db, other, stripe } = f;
   beforeEach(() => {
-    stripe.createCustomer.mockClear();
-    stripe.customerExists.mockReset().mockResolvedValue(true);
-    stripe.findCustomer.mockReset().mockResolvedValue(undefined);
+    stripe.createCustomer.mockReset();
+    stripe.keepCustomer.mockReset().mockResolvedValue(true);
+    stripe.findCustomers.mockReset().mockResolvedValue([]);
   });
   const later = (ms: number) => {
     f.now = new Date(+f.now + ms);
@@ -38,7 +39,16 @@ integration("what the products share of billing", () => {
     return { ...purchase, account: buyer, url };
   };
 
+  /** As Stripe makes them: another name is another customer. */
+  const madeBy = (requestKey: string) => `cus_${requestKey.replaceAll("-", "")}`;
+  const namedCustomers = () => {
+    for (let n = 0; n < 6; n++)
+      stripe.createCustomer.mockImplementationOnce(async (input) => madeBy(input.requestKey));
+  };
+
   it("adds its tables once, whoever starts, and leaves what stands in them", async () => {
+    await sql`drop table billing_customers, billing_settings`.execute(db);
+    await Promise.all([sql.raw(billingSql).execute(db), sql.raw(billingSql).execute(other)]);
     await cloud.billing.setSales("browser", true);
     await Promise.all([migrateControlPlaneToLatest(db), sql.raw(billingSql).execute(db)]);
     expect(await cloud.billing.salesStopped("browser")).toBe(true);
@@ -85,49 +95,81 @@ integration("what the products share of billing", () => {
   });
 
   it("makes one customer for an Account, also for two orders at once and after a lost answer", async () => {
-    const { account } = await order();
-    const [made] = await customers();
-    expect(made?.stripeCustomerId).toMatch(/^cus_/u);
-    expect(f.checkout.mock.calls[0]?.[0]).toMatchObject({ customer: made?.stripeCustomerId });
-    const both = await Promise.all([1, 2].map(() => cloud.billing.customer(account.id)));
-    expect(both).toEqual([made?.stripeCustomerId, made?.stripeCustomerId]);
+    const account = await f.createAccount();
+    namedCustomers();
+    const both = await Promise.all([1, 2, 3].map(() => cloud.billing.customer(account.id)));
     expect(stripe.createCustomer).toHaveBeenCalledTimes(1);
+    const [made] = await customers();
+    expect(new Set(both)).toEqual(new Set([made?.stripeCustomerId]));
+    expect(made?.stripeCustomerId).toBe(madeBy(made!.requestKey));
+    expect(stripe.keepCustomer).toHaveBeenLastCalledWith(
+      made?.stripeCustomerId,
+      `${account.id}@example.test`,
+    );
+    await order(account);
+    expect(f.checkout.mock.calls[0]?.[0]).toMatchObject({ customer: made?.stripeCustomerId });
 
     const second = await f.createAccount();
-    const { requestId } = f.purchase(second.id);
+    stripe.createCustomer.mockReset();
     stripe.createCustomer.mockRejectedValueOnce(new Error("The answer was lost"));
-    await expect(cloud.checkout(second.id, requestId)).rejects.toThrow("The answer was lost");
-    expect(f.checkout).toHaveBeenCalledTimes(1);
-    later(60_000);
-    await cloud.checkout(second.id, requestId);
-    const asked = stripe.createCustomer.mock.calls.slice(1).map(([input]) => input.requestKey);
+    namedCustomers();
+    await expect(cloud.billing.customer(second.id)).rejects.toThrow("The answer was lost");
+    await cloud.billing.customer(second.id);
+    const asked = stripe.createCustomer.mock.calls.map(([input]) => input.requestKey);
     expect(asked).toHaveLength(2);
     expect(asked[1]).toBe(asked[0]);
   });
 
   it("looks for the customer before it makes another, once Stripe forgot the request", async () => {
     const account = await f.createAccount();
-    await db.transaction().execute((tx) => cloud.billing.reserveCustomer(tx, account.id));
+    stripe.createCustomer.mockRejectedValueOnce(new Error("The answer was lost"));
+    await expect(cloud.billing.customer(account.id)).rejects.toThrow("The answer was lost");
     later(21 * hour);
-    stripe.findCustomer.mockResolvedValueOnce("cus_found");
+    stripe.findCustomers.mockResolvedValueOnce(["cus_found"]);
     expect(await cloud.billing.customer(account.id)).toBe("cus_found");
-    expect(stripe.createCustomer).not.toHaveBeenCalled();
+    expect(stripe.createCustomer).toHaveBeenCalledTimes(1);
   });
 
-  it("makes a new customer where Stripe has deleted the old one", async () => {
-    const { account } = await order();
-    const before = (await customers())[0]!;
-    stripe.customerExists.mockResolvedValueOnce(false);
+  it("asks under another name after a failure that Stripe remembers, once it has looked", async () => {
+    const account = await f.createAccount();
+    stripe.createCustomer.mockRejectedValueOnce(new StripeRefused(500));
+    await expect(cloud.billing.customer(account.id)).rejects.toThrow("temporarily unavailable");
+    await expect(cloud.billing.customer(account.id)).rejects.toThrow("in a few minutes");
+    expect(stripe.createCustomer).toHaveBeenCalledTimes(1);
+    later(6 * 60_000);
     await cloud.billing.customer(account.id);
+    expect(stripe.findCustomers).toHaveBeenCalledTimes(1);
     const [first, second] = stripe.createCustomer.mock.calls.map(([input]) => input.requestKey);
     expect(second).not.toBe(first);
-    expect((await customers())[0]!.requestKey).not.toBe(before.requestKey);
+    // A refusal that says it was not done needs no search.
+    const other = await f.createAccount();
+    stripe.createCustomer.mockRejectedValueOnce(new StripeRefused(429));
+    await expect(cloud.billing.customer(other.id)).rejects.toThrow("temporarily unavailable");
+    await cloud.billing.customer(other.id);
+    expect(stripe.findCustomers).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes one new customer where Stripe has deleted the old one, also if the answer is lost", async () => {
+    const account = await f.createAccount();
+    namedCustomers();
+    const old = await cloud.billing.customer(account.id);
+    stripe.keepCustomer.mockImplementation(async (id) => id !== old);
+    stripe.createCustomer.mockReset().mockRejectedValueOnce(new Error("The answer was lost"));
+    namedCustomers();
+    await expect(cloud.billing.customer(account.id)).rejects.toThrow("The answer was lost");
+    const made = await cloud.billing.customer(account.id);
+    expect(made).not.toBe(old);
+    const [first, second] = stripe.createCustomer.mock.calls.map(([input]) => input.requestKey);
+    expect(second).toBe(first);
+    expect(made).toBe(madeBy(first!));
   });
 
   it("keeps somebody's customer when they pay for their computer again", async () => {
     const { account, id, order: bought } = await f.buy();
     const { customer, subscription } = bought;
+    // From before there was a table of customers.
     await db.deleteFrom("billingCustomers").execute();
+    namedCustomers();
     f.subscriptions.set(subscription, {
       ...f.subscriptions.get(subscription)!,
       status: "canceled",
@@ -144,6 +186,49 @@ integration("what the products share of billing", () => {
     expect(await cloud.checkout(first.account.id, randomUUID())).toEqual({ url: first.url });
     expect(await orders()).toHaveLength(1);
     expect(f.checkout).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives no page with another price to whoever comes back", async () => {
+    const { account } = await order();
+    await db.updateTable("cloudComputerCheckouts").set({ stripePriceId: "price_old" }).execute();
+    await expect(cloud.checkout(account.id, randomUUID())).rejects.toThrow("in progress");
+  });
+
+  it("lets go of an order that never got a card page, with its place", async () => {
+    const places = () =>
+      db
+        .selectFrom("cloudComputerBackupTargets")
+        .select("id")
+        .where("checkoutKey", "is not", null)
+        .execute();
+    const account = await f.createAccount();
+    f.checkout.mockRejectedValueOnce(new StripeRefused(500));
+    await expect(order(account)).rejects.toThrow("temporarily unavailable");
+    expect(await places()).toHaveLength(1);
+    // Stripe says the same to every repeat.
+    f.checkout.mockRejectedValueOnce(new StripeRefused(500));
+    later(2 * 60_000);
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("temporarily unavailable");
+    expect(await orders()).toMatchObject([{ status: "open" }]);
+    later(9 * 60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await orders()).toMatchObject([{ status: "expired", url: null }]);
+    expect(await places()).toEqual([]);
+    expect((await order(account)).url).toBeTruthy();
+  });
+
+  it("makes the card page of an order from before there were customers", async () => {
+    const { requestId, account } = await order();
+    await db.deleteFrom("billingCustomers").execute();
+    await db
+      .updateTable("cloudComputerCheckouts")
+      .set({ stripeSessionId: null, url: null })
+      .where("requestId", "=", requestId)
+      .execute();
+    later(2 * 60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await orders()).toMatchObject([{ status: "open", url: expect.any(String) }]);
+    expect(await customers()).toMatchObject([{ accountId: account.id }]);
   });
 
   it("opens only so many card pages for one Account", async () => {
@@ -197,6 +282,33 @@ integration("what the products share of billing", () => {
     expect((await order(paying.account)).url).toBeTruthy();
     await runCloudComputerOperator(cloud, ["sales", "computer", "open"]);
     await order();
+  });
+
+  it("counts the first payment for a computer that was given as a new sale", async () => {
+    const given = await f.buy();
+    await db
+      .updateTable("cloudComputers")
+      .set({ stripeSubscriptionId: "sub_given_1", billingStatus: "canceled" })
+      .where("id", "=", given.id)
+      .execute();
+    await cloud.setSales(true);
+    await expect(order(given.account)).rejects.toThrow("not available right now");
+    await cloud.setSales(false);
+    await order(given.account);
+  });
+
+  it("gives a computer to whoever had paid when sales stopped", async () => {
+    const { session, account } = await order();
+    stripe.findCheckout.mockResolvedValue({
+      id: session.id,
+      status: "complete",
+      url: null,
+      payment: StripePaidCheckoutSchema.parse(session),
+    });
+    expect(await cloud.setSales(true)).toMatchObject({ stillOpen: 0 });
+    expect((await orders()).at(-1)).toMatchObject({ status: "completed" });
+    expect(await cloud.listForAccount(account.id)).toHaveLength(1);
+    expect(stripe.refundCheckout).not.toHaveBeenCalled();
   });
 
   it("closes an order that never got as far as a card page", async () => {

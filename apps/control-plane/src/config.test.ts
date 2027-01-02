@@ -256,7 +256,7 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     // Plans need Stripe, and tell what is wrong by the setting's name alone.
     expect(stripeless()?.billing).toEqual({ tax: false, plans: [] });
     const plans = {
-      tax: true,
+      tax: "added",
       plans: [
         {
           product: "browser",
@@ -278,6 +278,13 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       })?.billing;
     expect(planned(plans)).toEqual(plans);
     expect(() => planned({ plans: plans.plans })).toThrow(/^Missing or invalid .*PLANS_JSON$/u);
+    const like = (patch: object) => () =>
+      planned({ ...plans, plans: [{ ...plans.plans[0], ...patch }] });
+    expect(like({ currency: "eur" })).toThrow(/contradicts/u);
+    // The price that is sold already can't be another product's, or off sale.
+    expect(like({ priceId: files.OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID })).toThrow(
+      /contradicts/u,
+    );
     expect(() =>
       planned(plans, {
         ...Object.fromEntries(Object.entries(files).filter(([name]) => !name.includes("_STRIPE_"))),

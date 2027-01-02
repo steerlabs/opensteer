@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
 import type { Kysely, Transaction } from "kysely";
-import type { StripeBilling } from "../cloud-computers/stripe.js";
+import { StripeRefused, type StripeBilling } from "../cloud-computers/stripe.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { isGiven } from "../cloud-computers/given.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { BillingPlan, BillingProduct } from "./plans.js";
 
@@ -12,6 +13,8 @@ type Tx = Transaction<ControlPlaneDatabaseSchema>;
 const hourMs = 60 * 60_000;
 /** Stripe forgets a request's name after a day. Before that, asking again makes nothing twice. */
 const requestKeyGoodMs = 20 * hourMs;
+/** How long Stripe's search is given to show a customer that may have been made. */
+const searchLagMs = 5 * 60_000;
 
 /** What the products share: who the customer is, what is sold, and whether anything is. */
 export class Billing {
@@ -90,7 +93,7 @@ export class Billing {
   /**
    * Before a new order is written, in its transaction. `setSales` waits for that transaction, so an
    * order is either refused or there to be closed. `renews` is somebody's own, which a stop of
-   * sales never touches. `asked` are this Account's orders of the last day.
+   * sales never touches. `asked` are this Account's orders of the last day that it did not pay.
    */
   async admitOrder(
     tx: Tx,
@@ -104,7 +107,6 @@ export class Billing {
       throw new ControlPlaneError(
         "conflict",
         "You opened the payment page too many times. You weren’t charged for those. Try again later.",
-        { reason: "cloud-computer-checkout-unavailable" },
       );
     return "admitted";
   }
@@ -112,17 +114,26 @@ export class Billing {
   // ---- The customer ----
 
   /**
-   * Notes, in an order's own transaction, that the Account is to have a customer. `known` is the one
-   * it pays as already. Waits for a deletion of the customer that is under way.
+   * Notes, in an order's own transaction, that the Account is to have a customer: the one it pays as
+   * already, if it has one. Waits for a deletion of the customer that is under way.
    */
-  async reserveCustomer(tx: Tx, accountId: ControlPlaneAccountId, known: string | null = null) {
+  async reserveCustomer(tx: Tx, accountId: ControlPlaneAccountId) {
+    const paying = await tx
+      .selectFrom("cloudComputers")
+      .select("stripeCustomerId")
+      .where("accountId", "=", accountId)
+      .where("billingSettledAt", "is", null)
+      .orderBy("createdAt", "desc")
+      .execute();
     await tx
       .insertInto("billingCustomers")
       .values({
         accountId,
         requestKey: randomUUID(),
         requestedAt: this.#now(),
-        stripeCustomerId: known,
+        stripeCustomerId:
+          paying.find(({ stripeCustomerId }) => !isGiven(stripeCustomerId))?.stripeCustomerId ??
+          null,
       })
       .onConflict((conflict) =>
         conflict.column("accountId").doUpdateSet((eb) => ({
@@ -132,53 +143,89 @@ export class Billing {
       .execute();
   }
 
-  async hasCustomer(accountId: ControlPlaneAccountId, db: Db = this.#db) {
+  async knownCustomer(accountId: ControlPlaneAccountId, db: Db = this.#db) {
     const row = await db
       .selectFrom("billingCustomers")
       .select("stripeCustomerId")
       .where("accountId", "=", accountId)
       .executeTakeFirst();
-    return row?.stripeCustomerId != null;
+    return row?.stripeCustomerId ?? undefined;
   }
 
   /**
-   * The Account's customer at Stripe, made on first use. The row is held meanwhile, so two orders at
-   * once get the same one; and its request has a name, so an answer that was lost does too.
+   * The Account's customer at Stripe, made on first use. The name of a request is stored before it is
+   * used, so that a repeat after a lost answer or a crash makes no second customer. Never inside
+   * another transaction, which could take that name back.
    */
-  async customer(accountId: ControlPlaneAccountId, db: Db | Tx = this.#db): Promise<string> {
-    const find = async (tx: Db) => {
-      const row = await tx
-        .selectFrom("billingCustomers")
-        .selectAll()
-        .where("accountId", "=", accountId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!row) throw new ControlPlaneError("conflict", "This Account changed; try again");
-      if (row.stripeCustomerId && (await this.#stripe.customerExists(row.stripeCustomerId)))
-        return row.stripeCustomerId;
-      const now = this.#now();
-      const old = row.stripeCustomerId !== null || +now - +row.requestedAt >= requestKeyGoodMs;
-      const found =
-        old && row.stripeCustomerId === null
-          ? await this.#stripe.findCustomer(accountId)
-          : undefined;
-      const requestKey = old ? randomUUID() : row.requestKey;
-      const account = await tx
-        .selectFrom("users")
-        .select("email")
-        .where("id", "=", accountId)
-        .executeTakeFirst();
-      const stripeCustomerId =
-        found ??
-        (await this.#stripe.createCustomer({ accountId, requestKey, email: account?.email }));
-      await tx
+  async customer(accountId: ControlPlaneAccountId, db: Db = this.#db): Promise<string> {
+    const row = (requestKey: string) =>
+      db
         .updateTable("billingCustomers")
-        .set({ stripeCustomerId, ...(old ? { requestKey, requestedAt: now } : {}) })
         .where("accountId", "=", accountId)
-        .execute();
-      return stripeCustomerId;
-    };
-    return db.isTransaction ? find(db) : db.transaction().execute(find);
+        .where("requestKey", "=", requestKey);
+    const another = () => ({
+      stripeCustomerId: null,
+      requestKey: randomUUID(),
+      requestedAt: this.#now(),
+      unsure: false,
+    });
+    for (let step = 0; step < 5; step++) {
+      const { email, ...noted } = await db.transaction().execute(async (tx) => {
+        await this.reserveCustomer(tx, accountId);
+        return tx
+          .selectFrom("billingCustomers as c")
+          .leftJoin("users as u", "u.id", "c.accountId")
+          .selectAll("c")
+          .select("u.email")
+          .where("c.accountId", "=", accountId)
+          .executeTakeFirstOrThrow();
+      });
+      if (noted.stripeCustomerId) {
+        if (await this.#stripe.keepCustomer(noted.stripeCustomerId, email ?? undefined))
+          return noted.stripeCustomerId;
+        await row(noted.requestKey).set(another()).execute();
+        continue;
+      }
+      const age = +this.#now() - +noted.requestedAt;
+      if (noted.unsure && age < searchLagMs)
+        throw new ControlPlaneError("unavailable", "Try again in a few minutes");
+      if (noted.unsure || age >= requestKeyGoodMs) {
+        const [found] = await this.#stripe.findCustomers(accountId);
+        await row(noted.requestKey)
+          .where("stripeCustomerId", "is", null)
+          .set(found ? { stripeCustomerId: found, unsure: false } : another())
+          .execute();
+        continue;
+      }
+      try {
+        await db.transaction().execute(async (tx) => {
+          // Two at once: the second waits here and finds what the first made.
+          const held = await tx
+            .selectFrom("billingCustomers")
+            .select("accountId")
+            .where("accountId", "=", accountId)
+            .where("requestKey", "=", noted.requestKey)
+            .where("stripeCustomerId", "is", null)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
+          if (!held) return;
+          const stripeCustomerId = await this.#stripe.createCustomer({
+            accountId,
+            requestKey: noted.requestKey,
+          });
+          await tx
+            .updateTable("billingCustomers")
+            .set({ stripeCustomerId })
+            .where("accountId", "=", accountId)
+            .execute();
+        });
+      } catch (error) {
+        if (error instanceof StripeRefused && error.unsure)
+          await row(noted.requestKey).set({ unsure: true, requestedAt: this.#now() }).execute();
+        throw error;
+      }
+    }
+    throw new ControlPlaneError("unavailable", "Stripe billing is temporarily unavailable");
   }
 
   /**
@@ -192,6 +239,7 @@ export class Billing {
         .selectFrom("billingCustomers")
         .select("accountId")
         .where("stripeCustomerId", "=", stripeCustomerId)
+        // FOR UPDATE: an order that reserves the customer waits until it is gone or stays.
         .forUpdate()
         .executeTakeFirst();
       const note = (deleteWanted: boolean) =>
@@ -237,22 +285,13 @@ export class Billing {
     for (const { accountId, requestedAt, stripeCustomerId } of rows)
       await run(async () => {
         if (await this.#ordering(db, accountId)) return;
-        // One whose answer was lost is found by its Account, once Stripe's search has it.
-        const found =
-          stripeCustomerId ??
-          (+this.#now() - +requestedAt >= hourMs
-            ? await this.#stripe.findCustomer(accountId)
-            : undefined);
-        if (found) {
-          if (!stripeCustomerId)
-            await db
-              .updateTable("billingCustomers")
-              .set({ stripeCustomerId: found })
-              .where("accountId", "=", accountId)
-              .execute();
-          await this.deleteIdleCustomer(found, db);
-        } else if (+this.#now() - +requestedAt >= hourMs)
-          await db.deleteFrom("billingCustomers").where("accountId", "=", accountId).execute();
+        // The last request for one came within that time, and the search may lag by an hour more.
+        if (!stripeCustomerId && +this.#now() - +requestedAt < requestKeyGoodMs + hourMs) return;
+        // Also one whose answer was lost: it is found by its Account.
+        for (const one of await this.#stripe.findCustomers(accountId))
+          if (one !== stripeCustomerId) await this.#stripe.deleteIdleCustomer(one);
+        if (stripeCustomerId) await this.deleteIdleCustomer(stripeCustomerId, db);
+        else await db.deleteFrom("billingCustomers").where("accountId", "=", accountId).execute();
       });
   }
 

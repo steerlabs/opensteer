@@ -8,9 +8,12 @@ export interface BillingCustomerTable {
   /** Names the request that makes the customer, so that a repeat makes no second one. */
   requestKey: string;
   requestedAt: Date;
+  /** That request failed in a way that may have made the customer. It is looked for first. */
+  unsure: Generated<boolean>;
   /** Null until Stripe answered. */
   stripeCustomerId: string | null;
-  /** To be deleted at Stripe as soon as no order is open and no subscription needs it. */
+  /** To be deleted at Stripe once no order is open. If a subscription still needs it then, whoever
+   * ends that one asks again. */
   deleteWanted: Generated<boolean>;
 }
 

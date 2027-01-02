@@ -161,7 +161,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     payments ? read(key, schema) : unset;
   const billing = has("PLANS_JSON")
     ? read("PLANS_JSON", json.pipe(BillingOfferSchema))
-    : { tax: false, plans: [] };
+    : { tax: false as const, plans: [] };
   if (has("PLANS_JSON") && !payments)
     throw new Error(`${prefix}PLANS_JSON needs the ${prefix}STRIPE settings`);
   // Set: a Cloud Computer costs its person nothing until that day, optionally with a daily
@@ -248,6 +248,29 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const browserStopBy = has("BROWSER_STOP_BY")
     ? read("BROWSER_STOP_BY", BrowserStopBySchema)
     : undefined;
+  const stripePriceId = stripe(
+    "STRIPE_PRICE_ID",
+    z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u),
+    "unset",
+  );
+  const plan = {
+    name: read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
+    currency: read("CURRENCY", CloudComputerPlanSchema.shape.currency),
+    amountMinor: read(
+      "PRICE_MINOR",
+      z.string().regex(/^\d+$/u).transform(Number).pipe(CloudComputerPlanSchema.shape.amountMinor),
+    ),
+  };
+  // The two say the same of one price, and one person pays in one currency.
+  for (const one of payments ? billing.plans : [])
+    if (
+      one.currency !== plan.currency ||
+      (one.priceId === stripePriceId &&
+        (one.product !== "computer" || !one.onSale || one.amountMinor !== plan.amountMinor))
+    )
+      throw new Error(
+        `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, CURRENCY or PRICE_MINOR`,
+      );
   return {
     provisionerEmail: read(
       "PROVISIONER_EMAIL",
@@ -307,23 +330,8 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       z.string().regex(/^bpc_[A-Za-z0-9_]{1,128}$/u),
       "unset",
     ),
-    stripePriceId: stripe(
-      "STRIPE_PRICE_ID",
-      z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u),
-      "unset",
-    ),
-    plan: {
-      name: read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
-      currency: read("CURRENCY", CloudComputerPlanSchema.shape.currency),
-      amountMinor: read(
-        "PRICE_MINOR",
-        z
-          .string()
-          .regex(/^\d+$/u)
-          .transform(Number)
-          .pipe(CloudComputerPlanSchema.shape.amountMinor),
-      ),
-    },
+    stripePriceId,
+    plan,
     sales,
     // Defaults for a new gift. Existing computers keep their own browser setting.
     ...(preview

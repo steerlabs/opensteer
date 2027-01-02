@@ -102,8 +102,8 @@ integration("Cloud Computer website pages", () => {
     createCustomer: vi.fn<StripeBilling["createCustomer"]>(
       async ({ accountId }) => `cus_${accountId.replaceAll("-", "")}`,
     ),
-    customerExists: vi.fn<StripeBilling["customerExists"]>(async () => true),
-    findCustomer: vi.fn<StripeBilling["findCustomer"]>(async () => undefined),
+    keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
+    findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
   } satisfies StripeBilling;

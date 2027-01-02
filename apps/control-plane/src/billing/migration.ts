@@ -14,6 +14,7 @@ BEGIN
     account_id text PRIMARY KEY,
     request_key uuid NOT NULL,
     requested_at timestamptz NOT NULL,
+    unsure boolean NOT NULL DEFAULT false,
     stripe_customer_id text UNIQUE,
     delete_wanted boolean NOT NULL DEFAULT false
   );

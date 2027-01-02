@@ -538,7 +538,8 @@ export class CloudComputerStore {
       .select("stripeSubscriptionId")
       .where("billingSettledAt", "is", null)
       .execute();
-    const { rows } = await sql`select 1 from cloud_computer_checkouts where status = 'open'
+    const { rows } = await sql`select 1 from billing_customers
+      union all select 1 from cloud_computer_checkouts where status = 'open'
       union all select 1 from cloud_computer_stripe_events where deferred_checkout is not null
       limit 1`.execute(this.#db);
     if (rows.length || computers.some((row) => !isGiven(row.stripeSubscriptionId)))
@@ -722,9 +723,11 @@ export class CloudComputerStore {
           .select("createdAt")
           .where("accountId", "=", accountId)
           .where("createdAt", ">", new Date(+now - 24 * 60 * 60_000))
+          .where("paidAt", "is", null)
           .execute();
         const admitted = await this.billing.admitOrder(tx, "computer", {
-          renews: existing !== undefined,
+          // The first payment for one that was given is a new sale.
+          renews: existing !== undefined && !isGiven(existing.stripeSubscriptionId),
           asked: asked.map(({ createdAt }) => createdAt),
         });
         if (admitted === "stopped") throw salesNotOpen();
@@ -779,11 +782,7 @@ export class CloudComputerStore {
             returnUrl: this.#options.returnUrl?.toString() ?? null,
           })
           .executeTakeFirst();
-        await this.billing.reserveCustomer(
-          tx,
-          accountId,
-          existing && !isGiven(existing.stripeCustomerId) ? existing.stripeCustomerId : null,
-        );
+        await this.billing.reserveCustomer(tx, accountId);
       } else {
         if (replay.expiresAt <= now)
           throw new ControlPlaneError("conflict", "This checkout expired", {
@@ -836,7 +835,11 @@ export class CloudComputerStore {
     (this.#options.onBillingAttention ?? console.error)(message);
   }
 
-  async #recoverCheckout(db: Database, accountId: ControlPlaneAccountId, requestId: string) {
+  async #recoverCheckout(
+    db: Database,
+    accountId: ControlPlaneAccountId,
+    requestId: string,
+  ): Promise<void> {
     const recovered = await db.transaction().execute(async (tx) => {
       const owner = await tx
         .selectFrom("users")
@@ -860,10 +863,18 @@ export class CloudComputerStore {
         .where("deletionRequestedAt", "is not", null)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
+      const target = row.targetComputerId
+        ? await tx
+            .selectFrom("cloudComputers")
+            .select("stripeSubscriptionId")
+            .where("id", "=", row.targetComputerId)
+            .executeTakeFirst()
+        : undefined;
       const close =
         !owner ||
         Boolean(deleting) ||
-        (!row.targetComputerId && (await this.billing.salesStopped("computer", tx)));
+        ((!target || isGiven(target.stripeSubscriptionId)) &&
+          (await this.billing.salesStopped("computer", tx)));
       let session = await this.#options.stripe.findCheckout({
         accountId,
         requestId,
@@ -875,24 +886,26 @@ export class CloudComputerStore {
         .updateTable("cloudComputerCheckouts")
         .where("accountId", "=", accountId)
         .where("requestId", "=", requestId);
+      const givenUp = async () => {
+        await write.set({ status: "expired", timeZone: null, url: null }).executeTakeFirst();
+        await releaseCheckoutTarget(tx, accountId, requestId);
+      };
+      const left = row.expiresAt.getTime() - this.#now().getTime();
       if (
         !session &&
         !row.stripeSessionId &&
         !row.paidAt &&
-        row.expiresAt.getTime() - this.#now().getTime() >= checkoutCreationWindowMs &&
+        left >= checkoutCreationWindowMs &&
         (close ||
           this.#now().getTime() - (row.lastStripeAttemptAt ?? row.createdAt).getTime() >= 60_000)
       ) {
+        const customer = await this.billing.knownCustomer(accountId, tx);
         // Without a customer there never was a card page, so there is none to close.
-        if (close && !(await this.billing.hasCustomer(accountId, tx))) {
-          await write.set({ status: "expired", timeZone: null, url: null }).executeTakeFirst();
-          await releaseCheckoutTarget(tx, accountId, requestId);
-          return;
-        }
+        if (!customer) return close ? givenUp() : "customer";
         const created = await this.#options.stripe.checkout({
           accountId,
           requestId,
-          customer: await this.billing.customer(accountId, tx),
+          customer,
           priceId: row.stripePriceId,
           expiresAt: row.expiresAt,
           ...(row.returnUrl ? { returnUrl: new URL(row.returnUrl) } : {}),
@@ -900,10 +913,10 @@ export class CloudComputerStore {
         session = { ...created, status: "open", payment: undefined };
       }
       if (!session) {
-        if (row.expiresAt <= this.#now())
-          this.#billingAttention(
-            "Stripe Checkout is unresolved after its expiry. Its capacity reservation is held.",
-          );
+        // Too late to make a card page, and the last request for one is over. None was ever shown:
+        // its address is stored first. So the place is free again, and the person can start anew.
+        if (!row.stripeSessionId && !row.paidAt && left < checkoutCreationWindowMs - 60_000)
+          await givenUp();
         return;
       }
       if (close && session.status === "open")
@@ -948,6 +961,10 @@ export class CloudComputerStore {
       }
       return undefined;
     });
+    if (recovered === "customer") {
+      await this.billing.customer(accountId, db);
+      return this.#recoverCheckout(db, accountId, requestId);
+    }
     if (recovered)
       await this.#applyStripeEvent(db, {
         id: `reconcile_${recovered.id}`,
@@ -1907,14 +1924,16 @@ export class CloudComputerStore {
    */
   async setSales(stopped: boolean, tries?: { readonly perHour: number; readonly perDay: number }) {
     const settings = await this.billing.setSales("computer", stopped, tries);
-    const open = () =>
-      this.#db
-        .selectFrom("cloudComputerCheckouts")
-        .select(["accountId", "requestId"])
-        .where("status", "=", "open")
-        .where("targetComputerId", "is", null)
-        .where("paidAt", "is", null)
+    const open = async () => {
+      const rows = await this.#db
+        .selectFrom("cloudComputerCheckouts as o")
+        .leftJoin("cloudComputers as c", "c.id", "o.targetComputerId")
+        .select(["o.accountId", "o.requestId", "c.stripeSubscriptionId"])
+        .where("o.status", "=", "open")
+        .where("o.paidAt", "is", null)
         .execute();
+      return rows.filter((row) => !row.stripeSubscriptionId || isGiven(row.stripeSubscriptionId));
+    };
     if (stopped)
       for (const { accountId, requestId } of await open())
         await this.#recoverCheckout(this.#db, accountId, requestId).catch(() =>

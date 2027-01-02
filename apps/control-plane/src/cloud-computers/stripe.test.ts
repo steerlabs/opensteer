@@ -260,10 +260,12 @@ it("validates the configured recurring offer and issues an immediate Stripe canc
     unit_amount: 2900,
     recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
   };
+  let taxStatus = "pending";
   try {
     provider.mockImplementation(async (input, options) => {
       const url = new URL(String(input));
       if (url.pathname === "/v1/prices/price_1") return Response.json(actual);
+      if (url.pathname === "/v1/tax/settings") return Response.json({ status: taxStatus });
       expect(url.pathname).toBe("/v1/subscriptions/sub_1");
       expect(url.searchParams.get("invoice_now")).toBe("false");
       expect(url.searchParams.get("prorate")).toBe("false");
@@ -285,6 +287,14 @@ it("validates the configured recurring offer and issues an immediate Stripe canc
       await expect(stripe.validateOffer("price_1", { ...wanted, ...patch })).rejects.toThrow(
         "does not match",
       );
+    const taxed = (tax: "added" | "included") =>
+      new CloudComputerStripe({ key, returnUrl: new URL("https://account.example.test"), tax });
+    await expect(taxed("added").validateOffer("price_1", wanted)).rejects.toThrow("how tax");
+    Object.assign(actual, { tax_behavior: "inclusive" });
+    await expect(taxed("added").validateOffer("price_1", wanted)).rejects.toThrow("how tax");
+    await expect(taxed("included").validateOffer("price_1", wanted)).rejects.toThrow("not ready");
+    taxStatus = "active";
+    await expect(taxed("included").validateOffer("price_1", wanted)).resolves.toBeUndefined();
     await expect(stripe.cancel("sub_1")).resolves.toBeUndefined();
   } finally {
     provider.mockRestore();
@@ -465,7 +475,7 @@ it("refunds the Checkout invoice payment and waits for Stripe's confirmed refund
         amount: "2900",
         "metadata[opensteer_invoice_payment]": "inpay_attempt",
       },
-      "cloud-computer-refund:inpay_attempt:first",
+      expect.stringMatching(/^cloud-computer-refund:inpay_attempt:first:\d{4}-\d\d-\d\dT\d\d$/u),
     );
   } finally {
     provider.mockRestore();
@@ -609,6 +619,8 @@ it("deletes a customer whose only subscriptions are cancelled, once, and keeps o
 
 it("makes, finds and looks up an Account's customer, and asks for tax where it is set", async () => {
   const accountId = ControlPlaneAccountIdSchema.parse("acct_00000000-0000-4000-8000-000000000001");
+  let email: string | null = null;
+  let deleted = false;
   const requests: { method: string; path: string; key: string | null; fields: object }[] = [];
   const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -625,30 +637,32 @@ it("makes, finds and looks up an Account's customer, and asks for tax where it i
         ? { data: [{ id: "cus_found" }] }
         : url.pathname.endsWith("/sessions")
           ? { id: "cs_1", url: "https://checkout.stripe.test/pay" }
-          : { id: "cus_made", ...(url.pathname.endsWith("cus_made") ? { deleted: true } : {}) },
+          : { id: "cus_made", email, ...(deleted ? { deleted } : {}) },
     );
   });
   try {
     const stripe = new CloudComputerStripe({
       key,
       returnUrl: new URL("https://account.example.test"),
-      tax: true,
+      tax: "added",
     });
-    const made = { accountId, requestKey: "r1", email: "a@example.test" };
-    expect(await stripe.createCustomer(made)).toBe("cus_made");
-    await stripe.createCustomer(made);
-    await stripe.createCustomer({ ...made, email: "b@example.test" });
+    expect(await stripe.createCustomer({ accountId, requestKey: "r1" })).toBe("cus_made");
     expect(requests[0]).toMatchObject({
       method: "POST",
       path: "/v1/customers",
-      fields: { email: "a@example.test", "metadata[account_id]": accountId },
+      key: "account-customer:r1",
+      // Nothing that can change before a repeat, which Stripe would then refuse.
+      fields: { "metadata[account_id]": accountId },
     });
-    // The same request by the same name, and another one by another: Stripe refuses a mix.
-    expect(requests[1]?.key).toBe(requests[0]?.key);
-    expect(requests[2]?.key).not.toBe(requests[0]?.key);
-    expect(requests.map((one) => one.key).join()).not.toContain("example.test");
-    expect(await stripe.customerExists("cus_made")).toBe(false);
-    expect(await stripe.findCustomer(accountId)).toBe("cus_found");
+    expect(await stripe.keepCustomer("cus_made", "a@example.test")).toBe(true);
+    expect(requests.at(-1)).toMatchObject({ method: "POST", fields: { email: "a@example.test" } });
+    const before = requests.length;
+    email = "a@example.test";
+    expect(await stripe.keepCustomer("cus_made", email)).toBe(true);
+    expect(requests).toHaveLength(before + 1);
+    deleted = true;
+    expect(await stripe.keepCustomer("cus_made", email)).toBe(false);
+    expect(await stripe.findCustomers(accountId)).toEqual(["cus_found"]);
     expect(requests.at(-1)?.fields).toMatchObject({
       query: `metadata['account_id']:'${accountId}'`,
     });

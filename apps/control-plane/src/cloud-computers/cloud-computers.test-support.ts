@@ -167,8 +167,8 @@ export function cloudComputerFixture(
     createCustomer: vi.fn<StripeBilling["createCustomer"]>(async ({ accountId }) =>
       customerOf(accountId),
     ),
-    customerExists: vi.fn<StripeBilling["customerExists"]>(async () => true),
-    findCustomer: vi.fn<StripeBilling["findCustomer"]>(async () => undefined),
+    keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
+    findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
       subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
