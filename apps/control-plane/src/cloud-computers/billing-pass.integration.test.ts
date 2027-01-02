@@ -386,6 +386,96 @@ integration("the billing pass", () => {
     expect(await row(id)).toMatchObject({ state: "suspended", billingStatus: "canceled" });
   });
 
+  it("voids the first invoice when a later payment restores service", async () => {
+    const { order, id } = await failRenewal();
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      latest_invoice: { ...open, id: "in_next", status: "paid" },
+    });
+    await cloud.reconcileBilling(failed);
+    expect((await stripe.invoice(open.id)).status).toBe("void");
+    expect((await stripe.invoice("in_next")).status).toBe("paid");
+    expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: null });
+    expect(stripe.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each(["original", "newer", "sweep"] as const)(
+    "keeps a payment on the %s invoice while closing multiple invoices",
+    async (winner) => {
+      const { order, id, deadline } = await failRenewal();
+      const end = Math.floor(+deadline / 1000) + 86_400;
+      const paid = {
+        ...open,
+        id: winner === "original" ? open.id : winner === "newer" ? "in_next" : "in_middle",
+        status: "paid" as const,
+        lines: { data: [{ parent: { type: "subscription_item_details" }, period: { end } }] },
+      };
+      const next = { ...open, id: "in_next" };
+      const current = { ...order.details, status: "past_due" as const, latest_invoice: next };
+      subscriptions.set(order.subscription, current);
+      if (winner === "sweep") {
+        subscriptions.invoices.set(paid.id, {
+          subscription: order.subscription,
+          invoice: { ...paid, status: "open" },
+        });
+      }
+      const settle = stripe.voidInvoice.getMockImplementation()!;
+      stripe.voidInvoice.mockImplementation(async (key) => {
+        if (key !== paid.id) return settle(key);
+        subscriptions.invoices.set(key, { subscription: order.subscription, invoice: paid });
+        if (key === next.id)
+          subscriptions.set(order.subscription, { ...current, latest_invoice: paid });
+        return "paid" as const;
+      });
+      f.now = deadline;
+      try {
+        await cloud.reconcileBilling(failed);
+      } finally {
+        stripe.voidInvoice.mockImplementation(settle);
+      }
+      expect(await row(id)).toMatchObject({
+        state: "active",
+        billingGraceUntil: null,
+        billingPaidUntil: new Date(end * 1000),
+      });
+      expect((await stripe.invoice(paid.id)).status).toBe("paid");
+      expect((await stripe.invoice(winner === "original" ? next.id : open.id)).status).toBe("void");
+      expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
+    },
+  );
+
+  it("returns a new purchase when an old invoice was paid at the same time", async () => {
+    const { order, id, account } = await failRenewal();
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "canceled",
+      cancellation_details: { reason: "payment_failed" },
+      latest_invoice: open,
+    });
+    await cloud.reconcileBilling(failed);
+    const end = Math.floor(+f.now / 1000) + 30 * 86400;
+    stripe.voidInvoice.mockImplementationOnce(async () => {
+      subscriptions.set(order.subscription, {
+        ...subscriptions.get(order.subscription)!,
+        latest_invoice: {
+          ...open,
+          status: "paid",
+          lines: { data: [{ parent: { type: "subscription_item_details" }, period: { end } }] },
+        },
+      });
+      return "paid" as const;
+    });
+    const next = await buy(account);
+    expect(stripe.cancel).toHaveBeenCalledWith(next.order.subscription);
+    expect(stripe.refundCheckout).toHaveBeenCalledOnce();
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      billingPaidUntil: new Date(end * 1000),
+      stripeSubscriptionId: order.subscription,
+      billingGraceUntil: null,
+    });
+  });
+
   it("keeps a renewal paid as the deadline passes", async () => {
     const { id, order, deadline } = await failRenewal();
     f.now = deadline;

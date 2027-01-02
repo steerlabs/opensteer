@@ -126,6 +126,7 @@ import {
   subscriptionRenewal,
   type StripeBilling,
   type StripeEvent,
+  type StripeInvoice,
   type StripeSubscription,
 } from "./stripe.js";
 import type { BillingStatus, CloudComputerTable } from "./tables.js";
@@ -1243,7 +1244,41 @@ export class CloudComputerStore {
           const previous = await this.#storedSubscription(existing);
           if (billingStatus(previous) !== "canceled")
             await this.#options.stripe.cancel(previous.id);
-          if (!isGiven(previous.id)) await this.#options.stripe.voidOpenInvoices(previous.id);
+          if (!isGiven(previous.id)) {
+            const paid = existing.billingGraceUntil
+              ? await this.#settleRenewalInvoices(previous, existing.billingGraceInvoice)
+              : [];
+            paid.push(...(await this.#options.stripe.voidOpenInvoices(previous.id)));
+            const until = paidThrough(previous, paid);
+            const now = this.#now();
+            if (until && until > now && !existing.leftAt) {
+              // The old renewal won. Keep that period and return the overlapping purchase.
+              await tx
+                .updateTable("cloudComputers")
+                .where("id", "=", existing.id)
+                .set({
+                  billingStatus: "active",
+                  billingPaidUntil: until,
+                  billingGraceUntil: null,
+                  billingLastGraceUntil: null,
+                  billingGraceInvoice: null,
+                  billingEndedEarly: false,
+                  billingLapsedAt: null,
+                  ownerSuspended: false,
+                  renewsAt: null,
+                  ...transition(
+                    existing,
+                    desiredState({ ...existing, ownerSuspended: false }, "active"),
+                    now,
+                    this.#stableMs,
+                  ),
+                  updatedAt: now,
+                })
+                .execute();
+              await refund();
+              return;
+            }
+          }
         } catch {
           await defer();
           return;
@@ -1809,6 +1844,15 @@ export class CloudComputerStore {
     } else if (deadline || due) {
       billingGraceUntil ??= row.billingGraceUntil;
       status = samePlan ? "active" : "inactive";
+    } else if (
+      status === "active" &&
+      row.billingGraceInvoice &&
+      subscription.latest_invoice?.status === "paid" &&
+      row.billingGraceInvoice !== subscription.latest_invoice.id
+    ) {
+      // Stripe can restore service on the most recent invoice alone.
+      // Close the earlier debt before clearing its ID.
+      await this.#settleRenewalInvoices(subscription, row.billingGraceInvoice);
     }
     const billingEndedEarly = Boolean(
       billingGraceUntil && billing === "canceled" && subscription.latest_invoice?.status !== "paid",
@@ -1878,6 +1922,31 @@ export class CloudComputerStore {
     return due ? id : undefined;
   }
 
+  /** Check both ends of a lapse: either invoice can have been paid before
+   * it would appear in a list of open invoices. */
+  async #settleRenewalInvoices(subscription: StripeSubscription, original: string | null) {
+    const stripe = this.#options.stripe;
+    const latest = subscription.latest_invoice;
+    const invoices = [latest];
+    if (original && original !== latest?.id) invoices.unshift(await stripe.invoice(original));
+    const paid: StripeInvoice[] = [];
+    for (const invoice of invoices) {
+      if (!invoice) continue;
+      if (
+        invoice.status === "paid" &&
+        (invoice.id === original ||
+          invoice.billing_reason === "subscription_cycle" ||
+          subscription.status === "active")
+      )
+        paid.push(invoice);
+      if (invoice.status !== "open" && invoice.status !== "uncollectible") continue;
+      if (!invoice.id) throw new ControlPlaneError("unavailable", "Missing renewal invoice ID");
+      if ((await stripe.voidInvoice(invoice.id)) === "paid")
+        paid.push(await stripe.invoice(invoice.id));
+    }
+    return paid;
+  }
+
   /** Under the same lock as the Stripe read. A payment may beat the void even if
    * Stripe hasn't delivered the paid event, or has already stopped the subscription. */
   async #finishRenewal(
@@ -1888,45 +1957,18 @@ export class CloudComputerStore {
   ): Promise<{ status: BillingStatus; paidUntil: Date | null }> {
     const stripe = this.#options.stripe;
     const id = subscription.id;
-    let invoice =
-      invoiceId && invoiceId !== subscription.latest_invoice?.id
-        ? await stripe.invoice(invoiceId)
-        : subscription.latest_invoice;
-    if (invoice?.status === "open" || invoice?.status === "uncollectible") {
-      if (!invoice.id) throw new ControlPlaneError("unavailable", "Missing renewal invoice ID");
-      if ((await stripe.voidInvoice(invoice.id)) === "paid") {
-        const paidId = invoice.id;
-        subscription = await this.#storedSubscription(row);
-        invoice =
-          subscription.latest_invoice?.id === paidId
-            ? subscription.latest_invoice
-            : await stripe.invoice(paidId);
-        if (invoice.status !== "paid")
-          throw new ControlPlaneError("unavailable", "Waiting for renewal payment confirmation");
-      }
-    }
-    let paidUntil: Date | null = null;
-    if (
-      invoice?.status === "paid" &&
-      (subscription.status === "active" ||
-        invoice.id === invoiceId ||
-        invoice.billing_reason === "subscription_cycle")
-    ) {
+    const paid = await this.#settleRenewalInvoices(subscription, invoiceId);
+    if (paid.length) {
+      subscription = await this.#storedSubscription(row);
       if (subscription.status === "active") {
         if (row.billingCancelRequested && !subscription.cancel_at_period_end)
           await stripe.cancelAtPeriodEnd(id);
         return { status: "active", paidUntil: null };
       }
-      // A payment-failure pause can shorten the subscription item to the pause
-      // time. The paid invoice line still identifies the period that was bought.
-      const end =
-        invoice.lines?.data.find((line) => line.parent?.type === "subscription_item_details")
-          ?.period.end ?? subscription.items.data[0]?.current_period_end;
-      if (!end) throw new ControlPlaneError("unavailable", "Missing paid renewal period");
-      paidUntil = new Date(end * 1000);
     }
     if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
-    await stripe.voidOpenInvoices(id);
+    paid.push(...(await stripe.voidOpenInvoices(id)));
+    const paidUntil = paidThrough(subscription, paid);
     return { status: paidUntil && paidUntil > now ? "active" : "canceled", paidUntil };
   }
 
@@ -6036,6 +6078,20 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
       state: opensteerReady ? "current" : "pending",
     },
   ];
+}
+
+function paidThrough(subscription: StripeSubscription, paid: StripeInvoice[]): Date | null {
+  let latest = 0;
+  for (const invoice of paid) {
+    // A payment-failure pause can truncate the item. Prefer the period actually invoiced.
+    const end =
+      invoice.lines?.data.find((line) => line.parent?.type === "subscription_item_details")?.period
+        .end ?? subscription.items.data[0]?.current_period_end;
+    if (invoice.status !== "paid" || !end)
+      throw new ControlPlaneError("unavailable", "Missing paid renewal period");
+    latest = Math.max(latest, end);
+  }
+  return latest ? new Date(latest * 1000) : null;
 }
 
 function canBuyAgain(row: Computer) {
