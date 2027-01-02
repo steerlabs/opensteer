@@ -750,8 +750,8 @@ integration("a computer that runs its own browser", () => {
       const { managedHome, claim } = await boot();
       expect(managedHome).not.toHaveProperty("ownBrowser");
       expect(await claim()).toEqual(["first"]);
-      // The browser service's counts as well.
-      expect(f.cloud.offer).toMatchObject({ browser: true });
+      // What is sold promises none: new buyers get none there.
+      expect(f.cloud.offer).not.toHaveProperty("browser");
     },
   );
 

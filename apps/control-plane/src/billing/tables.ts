@@ -24,4 +24,32 @@ export interface BillingSettingsTable {
   /** How many card pages one Account may ask for. */
   triesPerHour: Generated<number>;
   triesPerDay: Generated<number>;
+  /** How many new people may buy in an hour. At half of it an operator is told. */
+  salesPerHour: Generated<number>;
+}
+
+export interface BillingSaleTable {
+  /** Its card page at Stripe, so that none counts twice. */
+  id: string;
+  product: BillingProduct;
+  soldAt: Date;
+}
+
+/** An order of a browser; see `BrowserOrders`. A computer has its own table for them. */
+export interface BillingOrderTable {
+  requestId: string;
+  accountId: ControlPlaneAccountId;
+  product: "browser";
+  priceId: string;
+  currency: string;
+  /** The version of the terms the person agreed to. */
+  terms: string;
+  status: "open" | "completed" | "expired" | "refunding" | "refunded";
+  stripeSessionId: string | null;
+  url: string | null;
+  createdAt: Date;
+  /** When Stripe was last asked for the card page. */
+  askedAt: Date;
+  expiresAt: Date;
+  paidAt: Date | null;
 }

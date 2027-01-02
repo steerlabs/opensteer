@@ -19,6 +19,8 @@ const sessionId = stripeToken("cs");
 const metadata = z.object({
   account_id: ControlPlaneAccountIdSchema,
   request_id: z.uuid(),
+  /** Left out for a computer, as on every order from before there was anything else. */
+  product: z.literal("browser").optional(),
 });
 const objectId = z.object({ id: subscriptionId });
 const invoiceSubscription = z.object({
@@ -267,6 +269,8 @@ export interface CheckoutInput {
   readonly accountId: ControlPlaneAccountId;
   readonly requestId: string;
   readonly priceId: string;
+  /** Left out for a computer. */
+  readonly product?: "browser";
   /** The Account's one customer. */
   readonly customer: string;
   /** Where Stripe sends the person back; the client's return address when absent. */
@@ -335,6 +339,12 @@ export class CloudComputerStripe {
         client_reference_id: input.accountId,
         "metadata[account_id]": input.accountId,
         "metadata[request_id]": input.requestId,
+        ...(input.product
+          ? {
+              "metadata[product]": input.product,
+              "subscription_data[metadata][product]": input.product,
+            }
+          : {}),
         "subscription_data[metadata][account_id]": input.accountId,
         "subscription_data[metadata][request_id]": input.requestId,
         success_url: success.toString(),

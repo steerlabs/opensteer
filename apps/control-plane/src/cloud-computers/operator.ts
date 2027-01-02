@@ -91,10 +91,11 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     pause | unpause                       the same as stop for everybody, and nobody comes in
   arrivals <account-id-or-email> on|off
     Allow this Account to move an Opensteer into the cloud and out of it, or remove its exception.
-  sales computer <open|stopped> [<tries-per-hour> <tries-per-day>]
+  sales <browser|computer> <open|stopped> [<tries-per-hour> <tries-per-day> [<sales-per-hour>]]
     Stops new sales at once, and closes the card pages of people who have none yet. Whoever pays
     already notices nothing and can renew. The settings still say whether anything is sold at all.
-    The tries are how many card pages one Account may ask for.
+    The tries are how many card pages one Account may ask for. Once as many new people have paid in
+    an hour as the last number says, nobody new can buy until it falls. At half of it the log tells.
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
     Who may buy a Cloud Computer.
   give <account-id-or-email> | give <email> <the same email>
@@ -341,15 +342,19 @@ export async function runCloudComputerOperator(
       ...(await store.secondEgress.list()).map((exit) => ({ ...exit, fleet: secondFleet })),
     ];
   else if (action === "invitations" && !subject) result = await store.invitations.list();
-  else if (action === "sales" && subject === "computer") {
-    const [state, perHour, perDay] = args;
-    if ((state !== "open" && state !== "stopped") || (args.length !== 1 && args.length !== 3))
+  else if (action === "sales" && (subject === "computer" || subject === "browser")) {
+    const [state, perHour, perDay, salesPerHour] = args;
+    if ((state !== "open" && state !== "stopped") || ![1, 3, 4].includes(args.length))
       throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
-    const tries = z.coerce.number().int().min(1).max(1_000);
-    result = await store.setSales(
+    const many = z.coerce.number().int().min(1).max(1_000);
+    result = await (subject === "browser" ? store.browserOrders : store).setSales(
       state === "stopped",
-      args.length === 3
-        ? { perHour: tries.parse(perHour), perDay: tries.parse(perDay) }
+      args.length > 1
+        ? {
+            perHour: many.parse(perHour),
+            perDay: many.parse(perDay),
+            salesPerHour: many.optional().parse(salesPerHour),
+          }
         : undefined,
     );
   } else if (action === "invite" && subject && !args.length)

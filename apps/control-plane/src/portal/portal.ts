@@ -6,6 +6,7 @@ import {
   browserSignupPath,
   browserSignupPrivacyPath,
 } from "./browser-signup.js";
+import { browserOrderRefusals, browserPlansBody } from "./browser-plans.js";
 import { MinuteCounters } from "../cloud-computers/routes.js";
 import { requestSourceAddress } from "../server/request-source-address.js";
 import { registerBrowserStopPortal } from "../cloud-computers/browser-stop-portal.js";
@@ -138,6 +139,25 @@ const BrowserSignupFormSchema = z.union([
     usResident: z.literal("yes"),
     agree: z.literal("yes"),
     terms: BrowserTermsSchema,
+  }),
+]);
+const BrowserOrderFormSchema = z.union([
+  z.strictObject({ action: z.literal("cancel"), account: ControlPlaneAccountIdSchema }),
+  z.strictObject({
+    action: z.literal("buy"),
+    account: ControlPlaneAccountIdSchema,
+    adult: z.literal("yes"),
+    usResident: z.literal("yes"),
+    agree: z.literal("yes"),
+    terms: BrowserTermsSchema,
+    /** The plan and the price that the person saw. */
+    plan: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,39}:\d{1,9}$/u)
+      .transform((plan) => {
+        const [id = "", amount] = plan.split(":");
+        return { plan: id, amountMinor: Number(amount) };
+      }),
   }),
 ]);
 const CallbackQuerySchema = z.object({
@@ -820,11 +840,20 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
             apple: dependencies.appleSignIn === true,
             google: dependencies.googleSignIn === true,
             signInPath: portalSignInPath,
+            sold: admission.sold,
             ...(signup
               ? { signup, website: dependencies.websiteOrigin ?? new URL("https://opensteer.com") }
               : {}),
           };
           let body: string;
+          if (admission.sold && session?.signInProvider) {
+            // Back from the card page: what was paid is there at once, without waiting for an event.
+            if (Object.hasOwn((request.query ?? {}) as object, "checkout"))
+              await orders
+                .look(session.accountId)
+                .catch((error: unknown) => request.log.warn({ err: error }, "Order not settled"));
+            return renderPlans(reply, session);
+          }
           if (session?.signInProvider) {
             const { accountId } = session;
             const access = await admission.access(accountId);
@@ -845,6 +874,71 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           });
         });
 
+        const orders = dependencies.cloudComputers!.browserOrders;
+        const renderPlans = async (reply: FastifyReply, session: PortalSession, notice?: string) => {
+          const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+          const [access, offer, order] = await Promise.all([
+            admission.access(accountId),
+            orders.offer(),
+            orders.view(accountId),
+          ]);
+          if (order?.state === "paid") void reply.header("refresh", "5");
+          return sendBrowserPage(reply, {
+            body: browserSignupBody({
+              name,
+              apple: dependencies.appleSignIn === true,
+              google: dependencies.googleSignIn === true,
+              signInPath: portalSignInPath,
+              sold: true,
+              person: { accountId, access, full: false },
+              plans: (account, privacy) =>
+                browserPlansBody({
+                  name,
+                  account,
+                  privacy,
+                  website: dependencies.websiteOrigin ?? new URL("https://opensteer.com"),
+                  path: browserSignupPath,
+                  person: { accountId, access },
+                  order,
+                  ...offer,
+                  tax: dependencies.cloudComputers!.tax,
+                  notice,
+                }),
+            }),
+            fonts,
+            title: `${name} · Opensteer`,
+          });
+        };
+        const order = async (reply: FastifyReply, session: PortalSession, body: unknown) => {
+          const form = BrowserOrderFormSchema.parse(parseForm(body));
+          // A second tab may have switched accounts since the person saw this address.
+          if (form.account !== session.accountId) return reply.redirect(browserSignupPath, 303);
+          let notice: string;
+          try {
+            if (form.action === "cancel") {
+              await orders.look(form.account, true);
+              return reply.redirect(browserSignupPath, 303);
+            }
+            const result = await orders.buy(
+              form.account,
+              session.signInProvider!,
+              { terms: form.terms, adult: true, usResident: true },
+              form.plan,
+            );
+            if ("url" in result) return reply.redirect(result.url, 303);
+            notice = browserOrderRefusals[result.refused];
+          } catch (error) {
+            if (!(error instanceof ControlPlaneError)) throw error;
+            if (error.code !== "conflict" && error.code !== "unavailable") throw error;
+            void reply.code(error.code === "conflict" ? 409 : 503);
+            notice =
+              error.code === "conflict"
+                ? error.message
+                : "We can’t reach the payment page right now. You weren’t charged. Try again in a few minutes.";
+          }
+          return renderPlans(reply, session, notice);
+        };
+
         const addresses = new MinuteCounters(1_200);
         const people = new MinuteCounters(20);
         const signups = new MinuteCounters(120);
@@ -854,7 +948,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           const title = `${name} waiting list · Opensteer`;
           return sendBrowserPage(reply, { body: browserSignupBusyBody(name), fonts, title });
         };
-        app.post(browserSignupPath, { bodyLimit: 256 }, async (request, reply) => {
+        app.post(browserSignupPath, { bodyLimit: 512 }, async (request, reply) => {
           guard(request);
           void reply.header("cache-control", "no-store");
           requireExactOrigin(request, origin.origin);
@@ -865,6 +959,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           const session = await readSession(request, reply, true);
           if (!session?.signInProvider) return reply.redirect(browserSignupPath, 303);
           if (!people.allow(session.accountId)) return busy(reply, 429);
+          if (admission.sold) return order(reply, session, request.body);
           const form = BrowserSignupFormSchema.parse(parseForm(request.body));
           // A second tab may have switched accounts since the person saw this address.
           if (form.account === session.accountId)

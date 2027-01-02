@@ -133,6 +133,7 @@ export function cloudComputerFixture(
     maxConnections?: number;
     browserWaitingLimit?: number;
     sales?: "invited" | "closed";
+    billing?: CloudComputerConfig["billing"];
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
     browserApps?: readonly import("./browser-app.js").BrowserApp[];
   } = {},
@@ -675,6 +676,12 @@ export function cloudComputerFixture(
         .where("tombstonedAt", "is", null)
         .executeTakeFirstOrThrow()
     ).id;
+    // Most of these tests are of computers from when a hosted browser came with each.
+    await database
+      .updateTable("cloudComputers")
+      .set({ noHostedBrowser: false })
+      .where("id", "=", id)
+      .execute();
     return { account, order, id };
   }
 

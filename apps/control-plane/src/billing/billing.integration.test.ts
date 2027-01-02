@@ -47,7 +47,9 @@ integration("what the products share of billing", () => {
   };
 
   it("adds its tables once, whoever starts, and leaves what stands in them", async () => {
-    await sql`drop table billing_customers, billing_settings`.execute(db);
+    await sql`drop table billing_customers, billing_orders, billing_sales, billing_settings`.execute(
+      db,
+    );
     await Promise.all([sql.raw(billingSql).execute(db), sql.raw(billingSql).execute(other)]);
     await cloud.billing.setSales("browser", true);
     await Promise.all([migrateControlPlaneToLatest(db), sql.raw(billingSql).execute(db)]);
@@ -80,6 +82,7 @@ integration("what the products share of billing", () => {
       ],
       stripe,
       now: () => f.now,
+      attention: f.billingAttention,
     });
     const ids = async () => (await billing.offers("browser")).map(({ id }) => id);
     expect(await ids()).toEqual([]);

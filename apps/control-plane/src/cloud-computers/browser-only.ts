@@ -6,7 +6,14 @@ import {
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import { normalizeIdentityEmail, type AccountSignInProvider } from "@opensteer/core";
-import { sql, type Generated, type Kysely, type Selectable, type Transaction } from "kysely";
+import {
+  sql,
+  type Generated,
+  type Insertable,
+  type Kysely,
+  type Selectable,
+  type Transaction,
+} from "kysely";
 import { lockBrowserWaitingList } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -20,6 +27,7 @@ import { z } from "zod";
 import { cleanBrowserSignup } from "./browser-signup-cleanup.js";
 import { issueCloudBrowser, type CloudBrowsers } from "./cloud-browser.js";
 import { givenBilling, isGiven } from "./given.js";
+import type { BillingStatus, CloudComputerTable } from "./tables.js";
 
 /**
  * People who have a cloud browser and no Opensteer. A browser belongs to a Cloud Computer's row, so
@@ -28,7 +36,8 @@ import { givenBilling, isGiven } from "./given.js";
  * bills, watches or shows computers passes it by, an earlier Account included (the migration says
  * why that matters). Only the browser's own code looks at the mark.
  *
- * Nobody pays for one: the billing pass goes by these rows too.
+ * Where a plan is sold (`BrowserOrders`) the row holds its subscription, and everybody new pays.
+ * Anywhere else, and for whoever came in before, nobody pays for one.
  *
  * Who gets in stands in `admissions`, a row for each address: waiting, invited, in. Whoever is in
  * `stopped_people` doesn't, whatever else is said of them.
@@ -74,6 +83,21 @@ export interface AdmissionSettingsTable {
   /** Nobody comes in and nobody's opens, until an operator ends it. */
   paused: Generated<boolean>;
 }
+/** What everybody who signs up affirms. */
+export interface BrowserConsent {
+  readonly terms: string;
+  readonly adult: true;
+  readonly usResident: true;
+}
+type PaidFor = Pick<
+  Insertable<CloudComputerTable>,
+  | "stripeCheckoutId"
+  | "stripeCustomerId"
+  | "stripeSubscriptionId"
+  | "stripePriceId"
+  | "billingCurrency"
+  | "renewsAt"
+>;
 type Person = Selectable<AdmissionTable>;
 /** Somebody by their address, and by their Account once they have one. */
 interface Named {
@@ -170,6 +194,8 @@ export class BrowserOnly {
   readonly #browsers: Browsers;
   readonly #waitingLimit: number;
   readonly legacyPage: boolean;
+  /** A browser is sold here, so nobody new gets one without paying, also while sales are stopped. */
+  readonly sold: boolean;
   readonly #now: () => Date;
   readonly #keyed: (text: string) => string;
   #joining = 0;
@@ -179,6 +205,7 @@ export class BrowserOnly {
     options: {
       readonly browsers: Browsers;
       readonly waitingLimit: number | undefined;
+      readonly sold: boolean;
       readonly now: () => Date;
       /** A digest made with the Account's key. */
       readonly keyed: (text: string) => string;
@@ -187,6 +214,7 @@ export class BrowserOnly {
     this.#db = db;
     this.#browsers = options.browsers;
     this.#waitingLimit = options.waitingLimit ?? 5_000;
+    this.sold = options.sold;
     this.legacyPage = options.waitingLimit !== undefined;
     this.#now = options.now;
     this.#keyed = options.keyed;
@@ -323,14 +351,160 @@ export class BrowserOnly {
     return Number(n);
   }
 
-  async #room(tx: Tx, settings: SignupSettings, now: Date) {
+  async #room(db: Db, settings: SignupSettings, now: Date) {
+    if (!this.#browsers.hasPublicFleet || settings.perHour <= 0 || settings.places <= 0)
+      return false;
+    // An order holds its place from before its card page on.
+    const { n } = await db
+      .selectFrom("billingOrders")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("status", "=", "open")
+      .executeTakeFirstOrThrow();
+    const ordered = Number(n);
     return (
-      this.#browsers.hasPublicFleet &&
-      settings.perHour > 0 &&
-      settings.places > 0 &&
-      (await this.#recent(tx, now)) < settings.perHour &&
-      (await this.#taken(tx, publicFleet)) < settings.places
+      (await this.#recent(db, now)) + ordered < settings.perHour &&
+      (await this.#taken(db, publicFleet)) + ordered < settings.places
     );
+  }
+
+  /** Whether the Account has a browser with us, its own or its computer's. */
+  async #hasBrowser(db: Db, accountId: ControlPlaneAccountId) {
+    const row = await db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where("accountId", "=", accountId)
+      .where("deletionRequestedAt", "is", null)
+      .where((eb) =>
+        eb.or([
+          eb("browserOnly", "=", true),
+          eb.and([
+            eb("tombstonedAt", "is", null),
+            eb("ownBrowser", "=", false),
+            eb("noHostedBrowser", "=", false),
+          ]),
+        ]),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  // ---- Selling ----
+
+  /** Whether people may come in at all. What is sold and whether sales are stopped is `Billing`'s. */
+  async selling(db: Db = this.#db) {
+    if (!this.sold || !this.#browsers.hasPublicFleet) return false;
+    return (
+      this.#offer(await this.#publicSettings(db), (await this.#settings(db)).paused)?.open === true
+    );
+  }
+
+  /** Whether there is a place. Certain only in a transaction that came by `mayBuy`. */
+  async hasRoom(db: Db = this.#db) {
+    return this.#room(db, await this.#publicSettings(db), this.#now());
+  }
+
+  /** Holds everybody who comes in apart until the order is stored: the last place is sold once. */
+  async mayBuy(
+    tx: Tx,
+    accountId: ControlPlaneAccountId,
+    provider: AccountSignInProvider,
+    consent: BrowserConsent,
+  ) {
+    if (!this.sold || consent.adult !== true || consent.usResident !== true) return false;
+    const { paused } = await this.#settings(tx, true);
+    const offer = this.#offer(await this.#publicSettings(tx, true), paused);
+    return (
+      offer?.open === true &&
+      offer.terms === consent.terms &&
+      (await this.#eligible(tx, accountId, this.#now())) !== undefined &&
+      (await this.#identity(tx, accountId, provider)) !== undefined
+    );
+  }
+
+  /** Whoever has paid, if they can still have it. Their order kept the place. */
+  async mayReceive(tx: Tx, accountId: ControlPlaneAccountId) {
+    const { paused } = await this.#settings(tx, true);
+    await this.#publicSettings(tx, true);
+    const account = await this.#eligible(tx, accountId, this.#now());
+    return paused || !this.#browsers.hasPublicFleet ? undefined : account;
+  }
+
+  async admitPaid(
+    tx: Tx,
+    account: Named & { id: ControlPlaneAccountId },
+    terms: string,
+    paid: PaidFor,
+  ) {
+    await this.#leave(tx, account.id);
+    await this.#admit(tx, account, terms, this.#now(), paid);
+  }
+
+  async paidSubscriptions(db: Db) {
+    const rows = await db
+      .selectFrom("cloudComputers")
+      .select("stripeSubscriptionId as id")
+      .where("browserOnly", "=", true)
+      .where("deletionRequestedAt", "is", null)
+      .orderBy("id")
+      .execute();
+    return rows.flatMap(({ id }) => (isGiven(id) ? [] : id));
+  }
+
+  /** The browser that this subscription pays for, held. */
+  paidFor(tx: Tx, subscriptionId: string) {
+    return tx
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("stripeSubscriptionId", "=", subscriptionId)
+      .where("browserOnly", "=", true)
+      .where("deletionRequestedAt", "is", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+  }
+
+  /**
+   * What the subscription says now. While Stripe still tries the card the browser works as before;
+   * once it isn't paid for it stops, with everything in it, and goes on when it is again. A stop by
+   * an operator stands either way.
+   */
+  async billed(
+    tx: Tx,
+    row: Selectable<CloudComputerTable>,
+    status: BillingStatus,
+    renewsAt: Date | null,
+  ) {
+    const billing = status === "past_due" ? "active" : status;
+    const lapsedAt = status === "active" ? null : (row.billingLapsedAt ?? this.#now());
+    if (
+      billing === row.billingStatus &&
+      renewsAt?.getTime() === row.renewsAt?.getTime() &&
+      lapsedAt?.getTime() === row.billingLapsedAt?.getTime()
+    )
+      return;
+    const ends = billing !== "active" && row.billingStatus === "active";
+    if (ends) await this.#browsers.lockToEnd(tx, row.id);
+    await tx
+      .updateTable("cloudComputers")
+      .set({ billingStatus: billing, billingLapsedAt: lapsedAt, renewsAt, updatedAt: this.#now() })
+      .where("id", "=", row.id)
+      .execute();
+    if (ends) await this.#browsers.hold(tx, row.id, true);
+    else if (billing === "active" && row.billingStatus !== "active" && row.state === "active")
+      await this.#browsers.hold(tx, row.id, false);
+  }
+
+  /** The provider account this session came by, if it is the only one of its kind. */
+  async #identity(tx: Tx, accountId: ControlPlaneAccountId, provider: AccountSignInProvider) {
+    const identities = await tx
+      .selectFrom("authAccounts")
+      .select("id")
+      .where("userId", "=", accountId)
+      .where("providerId", "=", provider)
+      .where("providerId", "in", ["apple", "google"])
+      .limit(2)
+      .execute();
+    return identities.length === 1 ? identities[0]!.id : undefined;
   }
 
   async #eligible(tx: Tx, id: ControlPlaneAccountId, now: Date) {
@@ -340,7 +514,7 @@ export class BrowserOnly {
       account.cloudStopped ||
       (account.deletionFencedUntil && account.deletionFencedUntil > now) ||
       (await this.#stopped(tx, account)) ||
-      (await this.#computer(tx, id)) ||
+      (this.sold ? await this.#hasBrowser(tx, id) : await this.#computer(tx, id)) ||
       (await this.#closing(id, tx))
     )
       return;
@@ -358,7 +532,13 @@ export class BrowserOnly {
     return account;
   }
 
-  async #admit(tx: Tx, account: Named & { id: ControlPlaneAccountId }, terms: string, now: Date) {
+  async #admit(
+    tx: Tx,
+    account: Named & { id: ControlPlaneAccountId },
+    terms: string,
+    now: Date,
+    paid?: PaidFor,
+  ) {
     const accountId = account.id;
     const person = await this.#person(tx, account, true);
     const email = person?.email ?? account.email;
@@ -372,63 +552,63 @@ export class BrowserOnly {
       endsAt: null,
       waitingSince: null,
     });
-    await this.#create(tx, accountId, 1, now, publicFleet);
+    await this.#create(tx, accountId, 1, now, publicFleet, paid);
   }
 
   /** The caller must prove a provider session and collect all three affirmations. */
   async signup(
     accountId: ControlPlaneAccountId,
     provider: AccountSignInProvider,
-    consent: { terms: string; adult: true; usResident: true },
+    consent: BrowserConsent,
   ) {
-    if (consent.adult !== true || consent.usResident !== true) return false;
+    if (this.sold || consent.adult !== true || consent.usResident !== true) return false;
+    return this.inTurn(async (tx) => {
+      const { paused } = await this.#settings(tx, true);
+      const settings = await this.#publicSettings(tx, true);
+      const offer = this.#offer(settings, paused);
+      if (!offer?.open || offer.terms !== consent.terms) return false;
+      const now = this.#now();
+      const account = await this.#eligible(tx, accountId, now);
+      if (!account) return false;
+      const identityId = await this.#identity(tx, accountId, provider);
+      if (!identityId) return false;
+      const previous = await tx
+        .selectFrom("browserSignupLine")
+        .selectAll()
+        .where("accountId", "=", accountId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (previous?.terms === offer.terms && previous.identityId === identityId)
+        return true;
+      if (previous) await this.#leave(tx, accountId);
+      const ahead = await this.#lineFor(tx, offer.terms)
+        .select("ticket")
+        .limit(1)
+        .executeTakeFirst();
+      if (!ahead && (await this.#room(tx, settings, now))) {
+        await this.#admit(tx, account, offer.terms, now);
+      } else {
+        await tx
+          .insertInto("browserSignupLine")
+          .values({
+            accountId,
+            terms: offer.terms,
+            identityId,
+            joinedAt: now,
+          })
+          .execute();
+      }
+      return true;
+    });
+  }
+
+  /** One short transaction of somebody who comes in, a few at a time. */
+  async inTurn<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     return this.#inTurn(async () => {
       try {
         return await this.#db.transaction().execute(async (tx) => {
           await this.#bound(tx);
-          const { paused } = await this.#settings(tx, true);
-          const settings = await this.#publicSettings(tx, true);
-          const offer = this.#offer(settings, paused);
-          if (!offer?.open || offer.terms !== consent.terms) return false;
-          const now = this.#now();
-          const account = await this.#eligible(tx, accountId, now);
-          if (!account) return false;
-          const identities = await tx
-            .selectFrom("authAccounts")
-            .select("id")
-            .where("userId", "=", accountId)
-            .where("providerId", "=", provider)
-            .where("providerId", "in", ["apple", "google"])
-            .limit(2)
-            .execute();
-          if (identities.length !== 1) return false;
-          const previous = await tx
-            .selectFrom("browserSignupLine")
-            .selectAll()
-            .where("accountId", "=", accountId)
-            .forNoKeyUpdate()
-            .executeTakeFirst();
-          if (previous?.terms === offer.terms && previous.identityId === identities[0]!.id)
-            return true;
-          if (previous) await this.#leave(tx, accountId);
-          const ahead = await this.#lineFor(tx, offer.terms)
-            .select("ticket")
-            .limit(1)
-            .executeTakeFirst();
-          if (!ahead && (await this.#room(tx, settings, now))) {
-            await this.#admit(tx, account, offer.terms, now);
-          } else {
-            await tx
-              .insertInto("browserSignupLine")
-              .values({
-                accountId,
-                terms: offer.terms,
-                identityId: identities[0]!.id,
-                joinedAt: now,
-              })
-              .execute();
-          }
-          return true;
+          return work(tx);
         });
       } catch (error) {
         if (
@@ -448,7 +628,7 @@ export class BrowserOnly {
 
   /** Never keep the settings lock between people. The next billing pass resumes a long line. */
   async promote(db: Db = this.#db) {
-    if (!(await this.#publicSettings(db)).publicOpen) return;
+    if (this.sold || !(await this.#publicSettings(db)).publicOpen) return;
     const until = performance.now() + 2_000;
     for (let n = 0; n < 100 && performance.now() < until; n++) {
       const more = await db.transaction().execute(async (tx) => {
@@ -531,16 +711,23 @@ export class BrowserOnly {
   async access(accountId: ControlPlaneAccountId) {
     const account = await this.#account(this.#db, accountId);
     if (!account) throw new ControlPlaneError("not_found", "Account was not found");
-    const [computer, person, settings, signupSettings] = await Promise.all([
+    const [theirs, person, settings, signupSettings] = await Promise.all([
       this.#browsers.ofAccount(accountId),
       this.#person(this.#db, account),
       this.#settings(this.#db),
       this.#publicSettings(this.#db),
     ]);
-    const signup = this.#offer(signupSettings, settings.paused);
+    // A computer without a browser doesn't stand in the way of buying one.
+    const computer =
+      this.sold && theirs && !theirs.browserOnly && !(await this.#hasBrowser(this.#db, accountId))
+        ? undefined
+        : theirs;
+    const offer = this.#offer(signupSettings, settings.paused);
+    // An app that knows nothing of paying is told that sign-up is closed.
+    const signup = offer && this.sold ? { open: false as const } : offer;
     const access = await this.#word(account, computer, person, settings, signup !== undefined);
     const number =
-      access !== "invitation"
+      access !== "invitation" || this.sold
         ? undefined
         : signup
           ? (await this.#position(accountId))?.number
@@ -555,6 +742,10 @@ export class BrowserOnly {
       // Their number in the line, from 1.
       ...(number !== undefined ? { number } : {}),
       ...(signup && access === "invitation" ? { signup } : {}),
+      // Where a browser is sold, it is bought on the page that an app opens.
+      ...(this.sold && access === "invitation"
+        ? { buy: offer?.open ? offer : { open: false as const } }
+        : {}),
       // What they have to agree to, as `enter` wants it back.
       ...(access === "invited" ? { terms: settings.terms } : {}),
       canDelete: own,
@@ -630,6 +821,7 @@ export class BrowserOnly {
     browserLimit: number,
     now: Date,
     fleet: typeof secondFleet | typeof publicFleet = secondFleet,
+    paid?: PaidFor,
   ) {
     const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
     // No Home can have this one: it is not a Deployment's ID.
@@ -637,7 +829,7 @@ export class BrowserOnly {
     await tx
       .insertInto("cloudComputers")
       .values({
-        ...givenBilling(),
+        ...(paid ?? { ...givenBilling(), billingCurrency: "usd" }),
         id,
         accountId,
         browserOnly: true,
@@ -650,14 +842,14 @@ export class BrowserOnly {
         // And what everybody else asks: that there is none, and nothing owed for it.
         phase: "deleted",
         tombstonedAt: now,
-        billingSettledAt: now,
+        // Once it is deleted, its subscription and its customer still are to be, at Stripe.
+        billingSettledAt: paid ? null : now,
         generation: 1,
         // Never resolves (RFC 2606), so no page can say it is this computer's.
         hostname: `${id.replace("_", "-")}.invalid`,
         region: "none",
         serverType: "none",
         release: "{}",
-        billingCurrency: "usd",
         readinessStartedAt: now,
         createdAt: now,
         updatedAt: now,
@@ -856,7 +1048,7 @@ export class BrowserOnly {
   async data(accountId: ControlPlaneAccountId) {
     const account = await this.#account(this.#db, accountId);
     if (!account) throw new ControlPlaneError("not_found", "Account was not found");
-    const [person, stopped, ways, browsers, apps, position] = await Promise.all([
+    const [person, stopped, ways, browsers, apps, position, orders] = await Promise.all([
       this.#person(this.#db, account),
       this.#stopped(this.#db, account),
       this.#db
@@ -885,6 +1077,12 @@ export class BrowserOnly {
         .orderBy("r.createdAt")
         .execute(),
       this.#position(accountId),
+      this.#db
+        .selectFrom("billingOrders")
+        .select(["createdAt", "paidAt", "status", "terms"])
+        .where("accountId", "=", accountId)
+        .orderBy("createdAt")
+        .execute(),
     ]);
     return {
       madeAt: this.#now().toISOString(),
@@ -907,6 +1105,12 @@ export class BrowserOnly {
             }
           : null,
       stoppedAt: stopped?.stoppedAt ?? null,
+      orders: orders.map(({ createdAt, paidAt, status, terms }) => ({
+        orderedAt: createdAt,
+        paidAt,
+        state: status,
+        agreedToTerms: terms,
+      })),
       browsers: browsers.map(({ browser, main, name, createdAt, state, closedAt, country }) => ({
         id: browser,
         main,
@@ -922,7 +1126,7 @@ export class BrowserOnly {
         until: expiresAt,
       })),
       notInThisFile:
-        "What is in the browser itself: bookmarks, history, passwords, sign-ins and downloads.",
+        "What is in the browser itself: bookmarks, history, passwords, sign-ins and downloads. What you paid, and your card, are with Stripe.",
     };
   }
 

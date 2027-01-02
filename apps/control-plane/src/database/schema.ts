@@ -655,6 +655,8 @@ export interface ControlPlaneDatabaseSchema {
   cloudComputerCheckouts: CloudComputerCheckoutTable;
   billingCustomers: import("../billing/tables.js").BillingCustomerTable;
   billingSettings: import("../billing/tables.js").BillingSettingsTable;
+  billingSales: import("../billing/tables.js").BillingSaleTable;
+  billingOrders: import("../billing/tables.js").BillingOrderTable;
   accountSignOuts: import("../cloud-computers/tables.js").AccountSignOutTable;
   cloudComputerInvitations: import("../cloud-computers/invitations.js").CloudComputerInvitationTable;
   browserSignupSettings: {

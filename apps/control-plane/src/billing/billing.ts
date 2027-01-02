@@ -22,6 +22,9 @@ export class Billing {
   readonly #plans: readonly BillingPlan[];
   readonly #stripe: StripeBilling;
   readonly #now: () => Date;
+  readonly #attention: (message: string) => void;
+  /** What `watchSales` has told of already: nothing, half of the limit, or all of it. */
+  readonly #told = new Map<BillingProduct, number>();
   #confirmed: ReadonlySet<string> = new Set();
 
   constructor(
@@ -30,9 +33,12 @@ export class Billing {
       readonly plans: readonly BillingPlan[];
       readonly stripe: StripeBilling;
       readonly now: () => Date;
+      /** Tells an operator. */
+      readonly attention: (message: string) => void;
     },
   ) {
     this.#db = db;
+    this.#attention = options.attention;
     this.#plans = options.plans;
     this.#stripe = options.stripe;
     this.#now = options.now;
@@ -77,13 +83,18 @@ export class Billing {
   async setSales(
     product: BillingProduct,
     salesStopped: boolean,
-    tries?: { readonly perHour: number; readonly perDay: number },
+    limits?: {
+      readonly perHour: number;
+      readonly perDay: number;
+      readonly salesPerHour?: number | undefined;
+    },
   ) {
     return this.#db
       .updateTable("billingSettings")
       .set({
         salesStopped,
-        ...(tries ? { triesPerHour: tries.perHour, triesPerDay: tries.perDay } : {}),
+        ...(limits ? { triesPerHour: limits.perHour, triesPerDay: limits.perDay } : {}),
+        ...(limits?.salesPerHour ? { salesPerHour: limits.salesPerHour } : {}),
       })
       .where("product", "=", product)
       .returningAll()
@@ -102,6 +113,12 @@ export class Billing {
   ): Promise<"stopped" | "admitted"> {
     const settings = await this.#settings(tx, product).forShare().executeTakeFirstOrThrow();
     if (settings.salesStopped && !order.renews) return "stopped";
+    // Counted by what was paid, so that nobody can use the hour up without paying.
+    if (!order.renews && (await this.#soldLastHour(tx, product)) >= settings.salesPerHour)
+      throw new ControlPlaneError(
+        "conflict",
+        "Too many people are buying right now. You weren’t charged. Try again in an hour.",
+      );
     const since = (ms: number) => order.asked.filter((at) => +at > +this.#now() - ms).length;
     if (since(hourMs) >= settings.triesPerHour || since(24 * hourMs) >= settings.triesPerDay)
       throw new ControlPlaneError(
@@ -109,6 +126,47 @@ export class Billing {
         "You opened the payment page too many times. You weren’t charged for those. Try again later.",
       );
     return "admitted";
+  }
+
+  async #soldLastHour(db: Db, product: BillingProduct) {
+    const { n } = await db
+      .selectFrom("billingSales")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("product", "=", product)
+      .where("soldAt", ">", new Date(+this.#now() - hourMs))
+      .executeTakeFirstOrThrow();
+    return Number(n);
+  }
+
+  /** In the transaction that gives somebody new what they paid for. */
+  async recordSale(tx: Tx, product: BillingProduct, id: string) {
+    await tx
+      .insertInto("billingSales")
+      .values({ id, product, soldAt: this.#now() })
+      .onConflict((conflict) => conflict.column("id").doNothing())
+      .execute();
+  }
+
+  /** Tells once when an hour's sales reach half of their limit, and once when they reach it. */
+  async watchSales(db: Db) {
+    for (const { product, salesPerHour } of await db
+      .selectFrom("billingSettings")
+      .select(["product", "salesPerHour"])
+      .execute()) {
+      const sold = await this.#soldLastHour(db, product);
+      const level = sold >= salesPerHour ? 2 : sold * 2 >= salesPerHour ? 1 : 0;
+      if (level > (this.#told.get(product) ?? 0))
+        this.#attention(
+          level === 2
+            ? `New ${product} sales reached their limit of ${salesPerHour} an hour. Nobody new can buy until they fall.`
+            : `New ${product} sales are at ${sold} in an hour, half of their limit or more.`,
+        );
+      this.#told.set(product, level);
+    }
+    await db
+      .deleteFrom("billingSales")
+      .where("soldAt", "<", new Date(+this.#now() - 24 * hourMs))
+      .execute();
   }
 
   // ---- The customer ----
@@ -301,6 +359,14 @@ export class Billing {
       .select("requestId")
       .where("accountId", "=", accountId)
       .where("status", "=", "open")
+      .unionAll(
+        db
+          .selectFrom("billingOrders")
+          .select("requestId")
+          .where("accountId", "=", accountId)
+          .where("status", "in", ["open", "refunding"]),
+      )
+      .limit(1)
       .executeTakeFirst();
     return open !== undefined;
   }

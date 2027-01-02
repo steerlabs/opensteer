@@ -32,7 +32,10 @@ export function browserSignupBody(input: {
   google: boolean;
   signInPath: string;
   signup?: Access["signup"];
+  /** A browser is bought here; whoever is signed in gets this page instead. */
+  plans?: (account: string, privacy: string) => string;
   website?: URL;
+  sold?: boolean;
   person?: { accountId: ControlPlaneAccountId; access: Access; full: boolean };
 }) {
   const name = input.name;
@@ -48,7 +51,7 @@ export function browserSignupBody(input: {
     : "";
   const choices = `<div class="providers">${apple}${google}</div>`;
   const privacy = `<a href="${browserSignupPrivacyPath}">Privacy</a>`;
-  const title = input.signup ? name : `${name} waiting list`;
+  const title = input.signup || input.sold ? name : `${name} waiting list`;
   const requirements =
     "Requires a Mac with Apple silicon and macOS 26. For now it's for people in the United States, 18 and over.";
   if (!input.person)
@@ -66,6 +69,7 @@ export function browserSignupBody(input: {
       ? `<details class="fold"><summary>${icon("chevron")}Use another account</summary>${choices}</details>`
       : "";
   const account = `<div><p class="lead">Signed in as <strong>${escapeHtml(access.label)}</strong></p>${change}</div>`;
+  if (input.plans) return input.plans(account, privacy);
   const move = (join: boolean) =>
     `<form method="post" action="${browserSignupPath}"><input type="hidden" name="account" value="${escapeHtml(accountId)}"><button class="btn btn--large${join ? " btn--primary" : ""}" type="submit" name="action" value="${join ? "join" : "leave"}">${join ? "Join" : "Leave"}</button></form>`;
 

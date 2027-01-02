@@ -376,6 +376,7 @@ export const databaseLockOrder = [
   "control-plane:admissions",
   "control-plane:stopped_people",
   "control-plane:cloud_computer_checkouts",
+  "control-plane:billing_orders",
   "control-plane:cloud_computers",
   "control-plane:cloud_computer_egress_endpoints",
   "control-plane:cloud_browser_second_exits",
@@ -392,6 +393,7 @@ export const databaseLockOrder = [
   "control-plane:cloud_computer_backup_namespaces",
   // The Account's customer at Stripe: after the order that needs it, whatever that reserved.
   "control-plane:billing_customers",
+  "control-plane:billing_sales",
   // A health report is written under a share lock on its Cloud Computer.
   "control-plane:cloud_computer_health",
   // Read while a Cloud Computer's row is locked, written alone.

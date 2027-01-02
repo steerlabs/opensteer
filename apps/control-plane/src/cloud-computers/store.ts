@@ -4,6 +4,8 @@ import { cloudArrivalRefusal } from "./arrivals.js";
 import { syncComputerAccess } from "./access.js";
 import { requireDeploymentAddress } from "../database/deployment-addresses.js";
 import { BrowserOnly } from "./browser-only.js";
+import { BrowserOrders } from "./browser-orders.js";
+import { browserSignupPath } from "../portal/browser-signup.js";
 import {
   CloudBrowsers,
   browserErased,
@@ -243,6 +245,7 @@ export class CloudComputerStore {
   readonly invitations: CloudComputerInvitations;
   readonly billing: Billing;
   readonly browserOnly: BrowserOnly;
+  readonly browserOrders: BrowserOrders;
   readonly #db: Database;
   readonly #options: StoreOptions;
   readonly #now: () => Date;
@@ -263,6 +266,7 @@ export class CloudComputerStore {
       plans: options.config.billing.plans,
       stripe: options.stripe,
       now: this.#now,
+      attention: (message) => this.#billingAttention(message),
     });
     this.browsers = new CloudBrowsers(database, {
       heldDeployment: (accountId) => this.heldDeployment(accountId),
@@ -283,8 +287,17 @@ export class CloudComputerStore {
     this.browserOnly = new BrowserOnly(database, {
       browsers: this.browsers,
       waitingLimit: options.config.browserWaitingLimit,
+      sold: options.config.billing.plans.some(({ product }) => product === "browser"),
       now: this.#now,
       keyed: (text) => options.cipher.browserSignIn(`person:${text}`),
+    });
+    this.browserOrders = new BrowserOrders(database, {
+      billing: this.billing,
+      stripe: options.stripe,
+      door: this.browserOnly,
+      page: options.portalOrigin && new URL(browserSignupPath, options.portalOrigin),
+      now: this.#now,
+      attention: (message) => this.#billingAttention(message),
     });
   }
 
@@ -317,16 +330,18 @@ export class CloudComputerStore {
 
   get #sellable() {
     if (!this.#offerValid || !this.#newPlacements) return null;
-    // A paid computer runs its own browser where it can, or gets a hosted one.
-    const browser =
-      this.#options.workspaces?.browserController !== undefined || this.#offerOwnBrowser;
-    return { ...this.plan, ...(browser ? { browser: true as const } : {}) };
+    // A paid computer runs its own browser where it can. The hosted one is sold by itself.
+    return { ...this.plan, ...(this.#offerOwnBrowser ? { browser: true as const } : {}) };
   }
 
   /** The plan a checkout would sell to anybody now: null while Stripe hasn't confirmed it, and
    * while only invited people can buy. */
   get offer() {
     return this.invitations.open ? this.#sellable : null;
+  }
+
+  get tax() {
+    return this.#options.config.billing.tax;
   }
 
   /** Whether nobody can buy, invited or not: an operator may still give one. */
@@ -539,6 +554,7 @@ export class CloudComputerStore {
       .where("billingSettledAt", "is", null)
       .execute();
     const { rows } = await sql`select 1 from billing_customers
+      union all select 1 from billing_orders where status in ('open', 'refunding')
       union all select 1 from cloud_computer_checkouts where status = 'open'
       union all select 1 from cloud_computer_stripe_events where deferred_checkout is not null
       limit 1`.execute(this.#db);
@@ -995,6 +1011,9 @@ export class CloudComputerStore {
   }
 
   async #applyStripeEvent(db: Database, event: StripeEvent): Promise<void> {
+    if ("checkout" in event && event.checkout.metadata.product === "browser")
+      return this.browserOrders.apply(event);
+    if (event.operation === "billing") await this.browserOrders.refresh(db, event.subscriptionId);
     await db.transaction().execute(async (tx) => {
       if (
         event.operation !== "ignore" &&
@@ -1270,6 +1289,7 @@ export class CloudComputerStore {
         personalLinux: attempt.personalLinux,
         timeZone: attempt.timeZone,
         diskSnapshots: attempt.diskSnapshots,
+        noHostedBrowser: true,
         accountId,
         adoptDeploymentId: owned?.id ?? null,
         billing,
@@ -1280,6 +1300,7 @@ export class CloudComputerStore {
         stripePriceId: attempt.stripePriceId,
         billingCurrency: attempt.currency,
       });
+      await this.billing.recordSale(tx, "computer", checkout.id);
       if (target) {
         const assigned = await tx
           .updateTable("cloudComputerBackupTargets")
@@ -1898,6 +1919,8 @@ export class CloudComputerStore {
       await run(() =>
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
+    await this.browserOrders.pass(db, run);
+    await run(() => this.billing.watchSales(db));
     await run(() => this.browserOnly.sweep(db));
     await run(() => this.browserOnly.sweepSignup(db));
     await run(() => this.browserOnly.promote(db));
@@ -1922,8 +1945,8 @@ export class CloudComputerStore {
    * The switch for new sales. Stopping them also closes the card pages of people who have no
    * computer yet; whoever has paid by then gets theirs, and whoever pays already notices nothing.
    */
-  async setSales(stopped: boolean, tries?: { readonly perHour: number; readonly perDay: number }) {
-    const settings = await this.billing.setSales("computer", stopped, tries);
+  async setSales(stopped: boolean, limits?: Parameters<Billing["setSales"]>[2]) {
+    const settings = await this.billing.setSales("computer", stopped, limits);
     const open = async () => {
       const rows = await this.#db
         .selectFrom("cloudComputerCheckouts as o")
