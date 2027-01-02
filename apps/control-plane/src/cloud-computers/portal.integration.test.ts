@@ -32,7 +32,7 @@ import { newBrowserOnlyDeployment } from "./browser-fleet.js";
 import { loadCloudComputerConfig } from "./config.js";
 import { givenBilling } from "./given.js";
 import { cloudComputerPreparingRefreshSeconds } from "./portal-routes.js";
-import { CloudComputerStore } from "./store.js";
+import { fixturePlans, SinglePlanStore as CloudComputerStore } from "./purchase.test-support.js";
 import type { StripeBilling, StripeSubscription } from "./stripe.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
@@ -70,6 +70,7 @@ const config = loadCloudComputerConfig({
   }),
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
+  OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: fixturePlans,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
   OPENSTEER_CLOUD_COMPUTER_SALES: "open",
@@ -459,6 +460,7 @@ integration("Cloud Computer website pages", () => {
       onSale: true,
       includes: { memoryGiB: 8, diskGb: 60, sandboxCpuSeconds: 3600, aloneSeconds: 7200 },
     } as const;
+    const original = plans.splice(0);
     plans.push(first, {
       ...first,
       id: "second",
@@ -487,7 +489,7 @@ integration("Cloud Computer website pages", () => {
       expect((await choose(changed.body)).headers.get("location")).toBe(checkoutUrl);
       expect(stripe.checkout.mock.calls[0]?.[0].priceId).toBe("price_replaced");
     } finally {
-      plans.length = 0;
+      plans.splice(0, plans.length, ...original);
       await cloud.checkOffer();
     }
   });

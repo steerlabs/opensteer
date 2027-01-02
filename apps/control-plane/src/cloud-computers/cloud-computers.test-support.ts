@@ -62,7 +62,7 @@ import { PersonalRemoteAccountService } from "../account/personal-remote-account
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
 import { PortalSessionStore } from "../portal/portal-sessions.js";
 import { loadCloudComputerConfig, type CloudComputerConfig } from "./config.js";
-import { CloudComputerStore } from "./store.js";
+import { fixturePlans, SinglePlanStore as CloudComputerStore } from "./purchase.test-support.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
 import { DeploymentTransferService, leaseTransfer } from "../main-computer/transfers.js";
@@ -104,6 +104,7 @@ const defaultConfig = loadCloudComputerConfig({
   }),
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_abcdefghijklmno",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
+  OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: fixturePlans,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
   OPENSTEER_CLOUD_COMPUTER_SALES: "open",

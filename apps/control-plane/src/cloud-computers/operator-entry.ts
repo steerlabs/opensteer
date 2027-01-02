@@ -47,6 +47,7 @@ export async function operateCloudComputers(
     });
     const store = new CloudComputerStore(db, {
       config: cloud,
+      operator: true,
       accountOrigin: config.publicOrigin,
       portalOrigin: config.portalOrigin,
       cipher: new CloudComputerSecretCipher(config.adoptionOperationKey),

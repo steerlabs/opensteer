@@ -39,7 +39,10 @@ import {
 } from "../apps/control-plane/src/auth/auth.js";
 import { CloudComputerClaims } from "../apps/control-plane/src/cloud-computers/claim.js";
 import { loadCloudComputerConfig } from "../apps/control-plane/src/cloud-computers/config.js";
-import { CloudComputerStore } from "../apps/control-plane/src/cloud-computers/store.js";
+import {
+  fixturePlans,
+  SinglePlanStore as CloudComputerStore,
+} from "../apps/control-plane/src/cloud-computers/purchase.test-support.js";
 import type {
   StripeBilling,
   StripeSubscription,
@@ -298,6 +301,7 @@ const config = loadCloudComputerConfig({
   }),
   OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: "sk_test_cloudcomputerclaim",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_WEBHOOK_SECRET: webhookSecret,
+  OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: fixturePlans,
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: "price_1",
   OPENSTEER_CLOUD_COMPUTER_STRIPE_PORTAL_CONFIGURATION_ID: "bpc_cloud",
   OPENSTEER_CLOUD_COMPUTER_SALES: "open",

@@ -104,7 +104,7 @@ integration("computer plans", () => {
         false,
         choice,
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("plans changed");
     await store.checkout(
       account.id,
       f.purchase(account.id).requestId,
@@ -116,27 +116,64 @@ integration("computer plans", () => {
     expect(f.checkout.mock.calls.at(-1)?.[0].priceId).toBe(first.priceId);
   });
 
-  it("keeps a paid computer active and reports an unknown price", async () => {
-    const { order, id } = await buy();
-    f.subscriptions.set(order.subscription, {
-      ...order.details,
-      items: {
-        has_more: false,
-        data: [{ quantity: 1, price: { id: "price_unknown", currency: "usd" } }],
-      },
-    });
-    await f.cloud.reconcileBilling((error) => {
-      throw error;
-    });
-    expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining("price"));
-    expect(
-      await f.database
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("id", "=", id)
-        .executeTakeFirst(),
-    ).toMatchObject({ billingStatus: "active", computerPlan: first });
+  it("never sells a computer from the old settings alone", async () => {
+    const store = await withPlans([]);
+    expect(store.offer).toBeNull();
+    const { id } = await f.createAccount();
+    await expect(store.checkout(id, f.purchase(id).requestId)).rejects.toThrow("not available");
+    expect(f.checkout).not.toHaveBeenCalled();
   });
+
+  it("keeps stored prices when removed and refuses to reuse a purchased id", async () => {
+    const { account, order } = await buy();
+    const changed = await withPlans([{ ...first, priceId: "price_new" }]);
+    await expect(changed.requirePayments()).rejects.toThrow("new id");
+    f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+    const store = await withPlans([second]);
+    await pass(store);
+    expect((await store.choices(account.id)).plans).toContainEqual(first);
+  });
+
+  it.each(["price_unknown", second.priceId])(
+    "reports unexpected %s without freezing renewals",
+    async (priceId) => {
+      const { order, id } = await buy();
+      f.subscriptions.set(order.subscription, {
+        ...order.details,
+        items: {
+          has_more: false,
+          data: [{ quantity: 1, price: { id: priceId, currency: "usd" } }],
+        },
+      });
+      await f.cloud.reconcileBilling((error) => {
+        throw error;
+      });
+      expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining("price"));
+      expect(
+        await f.database
+          .selectFrom("cloudComputers")
+          .selectAll()
+          .where("id", "=", id)
+          .executeTakeFirst(),
+      ).toMatchObject({ billingStatus: "active", computerPlan: first });
+      expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
+      for (const status of ["past_due", "active", "canceled"] as const) {
+        f.subscriptions.set(order.subscription, {
+          ...f.subscriptions.get(order.subscription)!,
+          status,
+        });
+        await pass();
+        const held = await f.database
+          .selectFrom("cloudComputers")
+          .selectAll()
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow();
+        expect(Boolean(held.billingGraceUntil)).toBe(status === "past_due");
+        expect(held.billingStatus).toBe(status === "canceled" ? "canceled" : "active");
+        expect(held.computerPlan).toEqual(first);
+      }
+    },
+  );
 
   it("allocates with the purchased numbers in the same transaction, or rolls back", async () => {
     const { account, id } = await buy();
