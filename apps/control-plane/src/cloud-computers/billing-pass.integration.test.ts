@@ -221,6 +221,34 @@ integration("the billing pass", () => {
     },
   );
 
+  it("lets the owner buy a fresh period during grace once Stripe has canceled", async () => {
+    const { id, order, account, deadline } = await failRenewal();
+    expect(await cloud.show(id)).not.toHaveProperty("canResubscribe");
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "canceled",
+      cancellation_details: { reason: "payment_failed" },
+      latest_invoice: open,
+    });
+    await cloud.reconcileBilling(failed);
+    expect(await cloud.show(id)).toMatchObject({
+      canResubscribe: true,
+      billingGraceUntil: deadline.toISOString(),
+    });
+    const next = await buy(account);
+    expect(next.id).toBe(id);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      stripeSubscriptionId: next.order.subscription,
+      billingGraceUntil: null,
+      billingEndedEarly: false,
+    });
+    await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toMatchObject({
+      code: "conflict",
+    });
+  });
+
   it("starts a full grace period on finding an older overdue row", async () => {
     const { id, order } = await buy();
     says(order, "past_due");

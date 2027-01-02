@@ -704,7 +704,7 @@ export class CloudComputerStore {
         throw new ControlPlaneError("conflict", "Checkout is awaiting confirmation from Stripe", {
           reason: "cloud-computer-checkout-in-progress",
         });
-      if (existing && (existing.billingStatus !== "canceled" || existing.deletionRequestedAt))
+      if (existing && (!canBuyAgain(existing) || existing.deletionRequestedAt))
         throw new ControlPlaneError("conflict", "You already have a Cloud Computer subscription.", {
           reason: "cloud-computer-already-exists",
         });
@@ -1228,7 +1228,7 @@ export class CloudComputerStore {
       }
       if (existing) {
         if (existing.stripeSubscriptionId === payment.subscription) return;
-        if (existing.billingStatus !== "canceled") {
+        if (!canBuyAgain(existing)) {
           if (expired) await refund();
           else await defer();
           return;
@@ -1291,6 +1291,7 @@ export class CloudComputerStore {
             billingPaidUntil: null,
             billingCancelRequested: false,
             billingEnding: false,
+            billingEndedEarly: false,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
             // Buying again asks to turn this computer on. An automatic retry never does.
@@ -1728,6 +1729,7 @@ export class CloudComputerStore {
             billingGraceInvoice: null,
             billingCancelRequested: false,
             billingEnding: false,
+            billingEndedEarly: false,
           })
           .execute();
       }
@@ -1751,6 +1753,7 @@ export class CloudComputerStore {
           billingGraceInvoice: null,
           billingCancelRequested: false,
           billingEnding: false,
+          billingEndedEarly: false,
           renewsAt: null,
           deletedAt: now,
           timeZone: null,
@@ -1807,6 +1810,9 @@ export class CloudComputerStore {
       billingGraceUntil ??= row.billingGraceUntil;
       status = samePlan ? "active" : "inactive";
     }
+    const billingEndedEarly = Boolean(
+      billingGraceUntil && billing === "canceled" && subscription.latest_invoice?.status !== "paid",
+    );
     const billingRecoveredAt =
       status === "active" && !billingGraceUntil && !row.billingCancelRequested && !billingPaidUntil
         ? row.billingGraceUntil
@@ -1839,6 +1845,7 @@ export class CloudComputerStore {
     if (
       !ending &&
       !due &&
+      billingEndedEarly === row.billingEndedEarly &&
       billingRecoveredAt?.getTime() === row.billingRecoveredAt?.getTime() &&
       billingLastGraceUntil?.getTime() === row.billingLastGraceUntil?.getTime() &&
       billingPaidUntil?.getTime() === row.billingPaidUntil?.getTime() &&
@@ -1861,6 +1868,7 @@ export class CloudComputerStore {
         billingPaidUntil,
         billingCancelRequested: false,
         billingEnding: due,
+        billingEndedEarly,
         billingLapsedAt,
         renewsAt,
         ...transition(row, nextState, now, this.#stableMs),
@@ -6030,6 +6038,16 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
   ];
 }
 
+function canBuyAgain(row: Computer) {
+  return (
+    row.billingStatus === "canceled" ||
+    (row.billingEndedEarly &&
+      row.billingStatus === "active" &&
+      !row.billingCancelRequested &&
+      !row.billingEnding)
+  );
+}
+
 function view(
   row: Computer,
   exitAssigned: boolean,
@@ -6070,7 +6088,7 @@ function view(
     ...(!given &&
     !row.operatorSuspension &&
     !row.accountStopped &&
-    row.billingStatus === "canceled" &&
+    canBuyAgain(row) &&
     !row.deletionRequestedAt &&
     !row.tombstonedAt &&
     row.state !== "deleted"

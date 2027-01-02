@@ -516,6 +516,28 @@ integration("Cloud Computer website pages", () => {
       expect((await page(path, person)).body).not.toContain("renewal payment failed");
   });
 
+  it("offers checkout instead of retrying a card once Stripe has ended the subscription", async () => {
+    const person = await signIn();
+    const request = randomUUID();
+    await complete(person.id, request);
+    const id = `sub_${request.replaceAll("-", "")}`;
+    subscriptions.set(id, {
+      ...subscriptions.get(id)!,
+      status: "canceled",
+      cancellation_details: { reason: "payment_failed" },
+      latest_invoice: { id: "in_due", status: "open", attempt_count: 1 },
+    });
+    await cloud.reconcileBilling((error) => {
+      throw error;
+    });
+    const { body } = await page("/account", person);
+    expect(body).toContain('href="/cloud-computer/checkout">Buy again');
+    expect(body).toContain("Buying again ends grace");
+    expect(body).not.toContain("Update card");
+    expect(body).not.toContain("may be tried again");
+    expect((await page("/cloud-computer/checkout", person)).status).toBe(200);
+  });
+
   it("shows the renewal deadline in UTC and the end of charges after a pause", async () => {
     const person = await signIn();
     const request = randomUUID();

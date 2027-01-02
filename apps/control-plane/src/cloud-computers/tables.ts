@@ -81,6 +81,8 @@ export interface CloudComputerTable {
   billingCancelRequested: Generated<boolean>;
   /** Committed before ending an overdue renewal at Stripe. */
   billingEnding: Generated<boolean>;
+  /** Stripe ended collection before our grace deadline. */
+  billingEndedEarly: Generated<boolean>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
   leftAt: NullableTimestamp;
   /** When an operator took a given one back: its person can't turn it on again, only `give` can. */

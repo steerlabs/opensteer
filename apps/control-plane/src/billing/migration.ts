@@ -14,6 +14,7 @@ BEGIN
     ADD COLUMN IF NOT EXISTS billing_paid_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_recovered_at timestamptz,
     ADD COLUMN IF NOT EXISTS billing_last_grace_until timestamptz,
+    ADD COLUMN IF NOT EXISTS billing_ended_early boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS billing_ending boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS billing_cancel_requested boolean NOT NULL DEFAULT false;
   ALTER TABLE public.cloud_computer_checkouts ADD COLUMN IF NOT EXISTS refund_requested boolean NOT NULL DEFAULT false;
