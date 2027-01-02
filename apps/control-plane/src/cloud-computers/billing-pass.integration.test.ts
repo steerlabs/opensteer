@@ -309,8 +309,25 @@ integration("the billing pass", () => {
     expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: null });
   });
 
+  it("lets Stripe resume a paid subscription before the deadline", async () => {
+    const { id, order, deadline } = await failRenewal();
+    const paid = { ...open, status: "paid" as const };
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "past_due",
+      latest_invoice: paid,
+    });
+    await cloud.reconcileBilling(failed);
+    expect((await row(id)).billingGraceUntil).toEqual(deadline);
+    subscriptions.set(order.subscription, { ...order.details, latest_invoice: paid });
+    f.now = deadline;
+    await cloud.reconcileBilling(failed);
+    expect(stripe.cancel).not.toHaveBeenCalled();
+    expect(await row(id)).toMatchObject({ billingGraceUntil: null, state: "active" });
+  });
+
   it("honors the paid invoice period even when Stripe leaves the subscription paused", async () => {
-    const { id, order } = await failRenewal();
+    const { id, order, deadline } = await failRenewal();
     const end = Math.floor(+f.now / 1000) + 30 * 86400;
     subscriptions.set(order.subscription, {
       ...order.details,
@@ -323,6 +340,11 @@ integration("the billing pass", () => {
       },
     });
     await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: deadline });
+    expect(stripe.cancel).not.toHaveBeenCalled();
+    f.now = deadline;
+    await cloud.reconcileBilling(failed);
+    expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
     expect(await row(id)).toMatchObject({
       state: "active",
       billingGraceUntil: null,

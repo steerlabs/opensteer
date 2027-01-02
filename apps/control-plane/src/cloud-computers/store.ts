@@ -1786,15 +1786,10 @@ export class CloudComputerStore {
     // Even with zero grace, commit the invoice and deadline before the first write
     // to Stripe. The caller runs the second pass immediately after commit.
     const due = deadline && deadline <= now && !row.billingGraceUntil;
-    const paidWhileStopped =
-      failed &&
-      subscription.latest_invoice?.status === "paid" &&
-      subscription.latest_invoice.billing_reason === "subscription_cycle";
     if (billingPaidUntil) {
       status = billingPaidUntil > now ? (samePlan ? "active" : "inactive") : "canceled";
     } else if (
       row.billingCancelRequested ||
-      paidWhileStopped ||
       (deadline && deadline <= now && !due) ||
       (row.billingGraceUntil && !deadline && billing === "canceled")
     ) {
