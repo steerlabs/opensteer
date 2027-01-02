@@ -17,7 +17,7 @@ export async function resetManagedCloudTables(database: Kysely<ControlPlaneDatab
     database,
   );
   await sql`update billing_settings set sales_stopped = default, tries_per_hour = default,
-    tries_per_day = default`.execute(database);
+    tries_per_day = default, grace_days = default`.execute(database);
   await sql`update admission_settings
     set places = default, browsers_each = default, days = default, terms = default,
       paused = default`.execute(database);

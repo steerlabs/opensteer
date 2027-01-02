@@ -1,7 +1,7 @@
 /**
  * The tables of `billing.ts`. Kept beside the numbered migrations, as browser sign-up's are, so that
  * the Account of before still starts: its strict migrator refuses a name it does not know. Only
- * adds, can run any number of times, and touches no table that was there.
+ * adds tables and a nullable column and can run any number of times.
  */
 export const billingSql = `DO $billing$
 DECLARE permission record;
@@ -9,6 +9,7 @@ BEGIN
   SET LOCAL lock_timeout = '2s';
   PERFORM pg_advisory_xact_lock(hashtextextended('billing-schema', 0));
   IF to_regclass('public.billing_settings') IS NOT NULL THEN RETURN; END IF;
+  ALTER TABLE public.cloud_computers ADD COLUMN IF NOT EXISTS billing_grace_until timestamptz;
   -- No foreign key: the customer is still to be deleted at Stripe once the Account is gone.
   CREATE TABLE public.billing_customers (
     account_id text PRIMARY KEY,
@@ -21,6 +22,7 @@ BEGIN
   CREATE TABLE public.billing_settings (
     product text PRIMARY KEY CHECK (product IN ('browser', 'computer')),
     sales_stopped boolean NOT NULL DEFAULT false,
+    grace_days integer NOT NULL DEFAULT 7 CHECK (grace_days BETWEEN 0 AND 365),
     tries_per_hour integer NOT NULL DEFAULT 5 CHECK (tries_per_hour > 0),
     tries_per_day integer NOT NULL DEFAULT 10 CHECK (tries_per_day > 0)
   );

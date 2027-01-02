@@ -21,6 +21,7 @@ export interface BillingSettingsTable {
   product: BillingProduct;
   /** Nobody new can buy. Whoever pays notices nothing. */
   salesStopped: Generated<boolean>;
+  graceDays: Generated<number>;
   /** How many card pages one Account may ask for. */
   triesPerHour: Generated<number>;
   triesPerDay: Generated<number>;

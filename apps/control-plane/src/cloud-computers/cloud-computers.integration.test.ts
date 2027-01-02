@@ -264,6 +264,13 @@ integration("Cloud Computer Account service", () => {
     expect(
       (await webhook("invoice.payment_failed", { subscription: order.subscription })).statusCode,
     ).toBe(200);
+    const grace = await requestAs(account, "GET", accountCloudComputerPath(id));
+    expect(grace.json()).toMatchObject({
+      renewalFailed: true,
+      billingGraceUntil: new Date(+fixture.now + 7 * 86_400_000).toISOString(),
+    });
+    fixture.now = new Date(+fixture.now + 7 * 86_400_000);
+    await cloud.reconcileBilling((error) => { throw error; });
     const billed = await requestAs(account, "GET", accountCloudComputerPath(id));
     expect(billed.json()).toMatchObject({
       status: "suspended",
@@ -342,7 +349,7 @@ integration("Cloud Computer Account service", () => {
     expect((await webhook("invoice.payment_failed", invoice, "evt_failed")).statusCode).toBe(200);
     expect((await webhook("invoice.payment_failed", invoice, "evt_failed")).statusCode).toBe(200);
     expect(stripe.subscription).toHaveBeenCalledTimes(2);
-    expect(await cloud.show(id)).toMatchObject({ status: "suspended" });
+    expect(await cloud.show(id)).toMatchObject({ renewalFailed: true });
     subscriptions.set(order.subscription, order.details);
     expect((await webhook("invoice.paid", invoice)).statusCode).toBe(200);
     expect((await getDesired(id))?.state).toBe("active");
@@ -3335,6 +3342,7 @@ integration("Cloud Computer Account service", () => {
         .executeTakeFirstOrThrow();
       const deploymentId = DeploymentIdSchema.parse(computerRow.deploymentId);
 
+      await database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
       // Billing lapses: computer is suspended and exposes its 30-day keep-until date.
       const lapsedAt = fixture.now;
       subscriptions.set(stripeSubscriptionId, {
@@ -3445,6 +3453,7 @@ integration("Cloud Computer Account service", () => {
 
       // 25 days later (>30 days since firstLapseAt), subscription lapses a second time:
       // must NOT delete immediately and must start a fresh 30-day window from secondLapseAt.
+      await database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
       const secondLapseAt = new Date(fixture.now.getTime() + 25 * 24 * 60 * 60 * 1_000);
       fixture.now = secondLapseAt;
       subscriptions.set(secondSub, { ...subscriptions.get(secondSub)!, status: "past_due" });

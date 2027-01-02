@@ -859,6 +859,7 @@ export function cantOpenBody(input: {
   readonly reason: CantOpenReason;
   /** What a stopped Cloud Computer's own page says of it. */
   readonly cloudReason?: string;
+  readonly billingNotice?: string;
 }): string {
   const words = cantOpenText(input.reason, input.kind, {
     cloudReason: input.cloudReason,
@@ -876,7 +877,7 @@ export function cantOpenBody(input: {
     art: cantOpenArt[words.case],
     title: words.title,
     description: words.detail,
-    content: `<div class="moves">${move}</div><details class="tips" open><summary>${icon("chevron")}${escapeHtml(words.help.label)}</summary><div class="tips__body"><ul class="tips__list">${words.help.tips
+    content: `${input.billingNotice ?? ""}<div class="moves">${move}</div><details class="tips" open><summary>${icon("chevron")}${escapeHtml(words.help.label)}</summary><div class="tips__body"><ul class="tips__list">${words.help.tips
       .map((tip) => `<li>${escapeHtml(tip)}</li>`)
       .join("")}</ul>${more}</div></details>`,
     foot: accountFoot(
@@ -1000,6 +1001,7 @@ export function accountBody(input: {
   /** The person has a browser that Opensteer runs for them, without a Cloud Computer. */
   readonly browser?: boolean;
   readonly connectPath: (id: string) => string;
+  readonly billingNotice?: string;
   readonly cloud: {
     readonly plan: string;
     readonly renews: string | null;
@@ -1036,7 +1038,7 @@ export function accountBody(input: {
   const leave = `<div class="panel"><div class="row"><span class="row__text"><span class="row__title">Sign out of this website</span><span class="row__detail">Your apps stay signed in, on every device.</span></span><span class="row__trailing"><form method="post" action="${escapeHtml(input.account.signOutAction)}"><button class="btn" type="submit">Sign out</button></form></span></div><div class="row"><span class="row__text"><span class="row__title">Delete account</span><span class="row__detail">You’ll see what goes before anything is deleted.</span></span><span class="row__trailing"><a class="btn btn--danger" href="${escapeHtml(input.deleteHref)}">Delete account…</a></span></div></div>`;
   return frame({
     title: "Account",
-    content: `<div class="panel">${who}${place}${cloud}</div>${leave}`,
+    content: `${input.billingNotice ?? ""}<div class="panel">${who}${place}${cloud}</div>${leave}`,
   });
 }
 

@@ -69,6 +69,12 @@ export class Billing {
     return db.selectFrom("billingSettings").selectAll().where("product", "=", product);
   }
 
+  /** Save the deadline on the first missed renewal. Later settings changes apply to new lapses. */
+  async graceUntil(db: Db, product: BillingProduct, since: Date) {
+    const { graceDays } = await this.#settings(db, product).executeTakeFirstOrThrow();
+    return new Date(+since + graceDays * 24 * hourMs);
+  }
+
   async salesStopped(product: BillingProduct, db: Db = this.#db) {
     return (await this.#settings(db, product).executeTakeFirstOrThrow()).salesStopped;
   }

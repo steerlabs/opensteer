@@ -395,6 +395,29 @@ integration("Cloud Computer website pages", () => {
     );
   });
 
+  it("shows the renewal deadline and card link until payment, then clears them", async () => {
+    const person = await signIn();
+    const request = randomUUID();
+    await complete(person.id, request);
+    const id = `sub_${request.replaceAll("-", "")}`;
+    const current = subscriptions.get(id)!;
+    subscriptions.set(id, { ...current, status: "past_due" });
+    const pass = () => cloud.reconcileBilling((error) => { throw error; });
+    await pass();
+    for (const path of ["/account", "/cloud-computer"]) {
+      const { body } = await page(path, person);
+      expect(body).toContain("renewal payment failed");
+      expect(body).toContain("UTC to avoid a pause");
+      expect(body).toContain('href="/cloud-computer/billing">Update card');
+    }
+    await database.updateTable("cloudComputers").set({ billingGraceUntil: new Date(0) }).where("accountId", "=", person.id).execute();
+    await pass();
+    expect((await page("/cloud-computer", person)).body).toContain("Nothing has been deleted");
+    subscriptions.set(id, current);
+    await pass();
+    expect((await page("/account", person)).body).not.toContain("renewal payment failed");
+  });
+
   it("buys with one explicit click, returns from Stripe to these pages, and follows setup", async () => {
     const person = await signIn();
     const offer = await page("/cloud-computer", person);

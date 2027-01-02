@@ -1235,6 +1235,7 @@ export class CloudComputerStore {
             stripePriceId: attempt.stripePriceId,
             billingCurrency: attempt.currency,
             billingStatus: billing,
+            billingGraceUntil: null,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
             ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
@@ -1523,6 +1524,7 @@ export class CloudComputerStore {
         ...(release ? { ...this.#nextGeneration(existing, now, release), leftAt: null } : {}),
         ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
         billingStatus: "active",
+        billingGraceUntil: null,
         billingLapsedAt: null,
         takenBackAt: null,
         ...transition(existing, desiredState(existing, "active"), now, this.#stableMs),
@@ -1664,12 +1666,21 @@ export class CloudComputerStore {
         .executeTakeFirst();
       return;
     }
-    const status =
-      billing === "active" && !matchesPrice(subscription, row.stripePriceId, row.billingCurrency)
-        ? "inactive"
-        : billing;
-    const renewsAt = subscriptionRenewal(subscription, status);
     const now = this.#now();
+    const matches = matchesPrice(subscription, row.stripePriceId, row.billingCurrency);
+    // The access checks (including Home leases and browser grants) all use billingStatus.
+    // Keep that entitlement active only for a renewal of the same, already active subscription.
+    // A first checkout that was never current must not acquire access on the next pass.
+    const overdue = billing === "past_due" && matches && !subscription.pause_collection;
+    const billingGraceUntil = overdue
+      ? (row.billingGraceUntil ?? (row.billingStatus === "active"
+          ? await this.billing.graceUntil(tx, "computer", now)
+          : null))
+      : null;
+    const status = billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
+      ? "active"
+      : billing === "active" && !matches ? "inactive" : billing;
+    const renewsAt = billingGraceUntil ? null : subscriptionRenewal(subscription, status);
     const nextState = desiredState(row, status);
     if (nextState !== "active" && row.adoptDeploymentId) {
       if (row.adoptDeploymentId !== adoptingDeploymentId)
@@ -1684,6 +1695,7 @@ export class CloudComputerStore {
           : (row.billingLapsedAt ?? now);
     if (
       status === row.billingStatus &&
+      billingGraceUntil?.getTime() === row.billingGraceUntil?.getTime() &&
       renewsAt?.getTime() === row.renewsAt?.getTime() &&
       billingLapsedAt?.getTime() === row.billingLapsedAt?.getTime()
     )
@@ -1693,6 +1705,7 @@ export class CloudComputerStore {
       .where("id", "=", row.id)
       .set({
         billingStatus: status,
+        billingGraceUntil,
         billingLapsedAt,
         renewsAt,
         ...transition(row, nextState, now, this.#stableMs),
@@ -4212,6 +4225,7 @@ export class CloudComputerStore {
       deletion: deletionView(row),
       tombstonedAt: row.tombstonedAt,
       billingStatus: row.billingStatus,
+      ...(row.billingGraceUntil ? { billingGraceUntil: row.billingGraceUntil } : {}),
       leftAt: row.leftAt,
       claim: {
         receiptAt: row.bootstrapReceiptAt,
@@ -4296,7 +4310,9 @@ export class CloudComputerStore {
           this.#options,
           now,
           (home && heard.get(home)) || null,
-          computerLapseDeletesAt(row, ends),
+          this.#options.deletesLapsed || isGiven(row.stripeSubscriptionId) || row.leftAt
+            ? computerLapseDeletesAt(row, ends)
+            : null,
           allowReturn,
         );
         if (current.status !== "waiting-for-opensteer") return current;
@@ -5819,6 +5835,13 @@ function view(
   const base = {
     id: row.id,
     ...(given ? { given: true as const } : {}),
+    ...(!given && !row.deletionRequestedAt && !row.leftAt && row.state !== "deleted" &&
+      (row.billingStatus === "past_due" || row.billingStatus === "unpaid" || (row.billingStatus === "active" && row.billingGraceUntil))
+      ? { renewalFailed: true as const,
+          ...(row.billingGraceUntil && row.billingStatus === "active"
+            ? { billingGraceUntil: row.billingGraceUntil.toISOString() }
+            : {}) }
+      : {}),
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
     ...(row.ownBrowser ? { ownBrowser: true as const } : {}),
     ...(row.noHostedBrowser && !row.ownBrowser ? { noBrowser: true as const } : {}),

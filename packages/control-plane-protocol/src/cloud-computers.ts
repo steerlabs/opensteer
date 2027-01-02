@@ -697,6 +697,9 @@ const cloudComputerViewFields = {
   /** Read by apps already installed. No Account sends it any more. */
   egressAddress: CloudComputerEgressAddressSchema.optional(),
   renewsAt: z.iso.datetime().optional(),
+  /** The card needs attention. With a deadline, access is still paid through that instant. */
+  renewalFailed: z.literal(true).optional(),
+  billingGraceUntil: z.iso.datetime().optional(),
   lastBackupAt: z.iso.datetime().optional(),
   deletion: CloudComputerDeletionSchema.optional(),
   /** Bought to take over this Opensteer; it runs no Home until a transfer to it completes. */

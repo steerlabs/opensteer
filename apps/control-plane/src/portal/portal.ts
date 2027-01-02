@@ -15,6 +15,7 @@ import {
   cloudComputerCheckoutPortalPath,
   cloudComputerPortalPath,
   cloudComputerReason,
+  renewalNotice,
   cloudComputerSetupBody,
   setupProgress,
 } from "../cloud-computers/portal-pages.js";
@@ -439,6 +440,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return sendCantOpen(reply, account, {
           cloudOffered: false,
           cloudReason: cloudComputerReason(destination.computer),
+          billingNotice: renewalNotice(destination.computer),
           computer: null,
           kind: "cloud",
           reason: "cloud-stopped",
@@ -491,6 +493,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         ...(cloud && (cloud.status === "suspended" || cloud.status === "needs_attention")
           ? { cloudReason: cloudComputerReason(cloud) }
           : {}),
+        billingNotice: renewalNotice(cloud ?? undefined),
         cloudOffered: reach.cant === "asleep" && (await cloudOffer(accountId)) !== null,
         computer,
         kind,
@@ -640,6 +643,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         opensteer: opensteers.length > 1 ? "choose" : (opensteers[0] ?? null),
         browser,
         connectPath: portalPersonalConnectPath,
+        billingNotice: renewalNotice(computer),
         cloud:
           computer && plan
             ? {
@@ -650,7 +654,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
                   !computer.given && computer.renewsAt
                     ? `renews ${renewalDay.format(new Date(computer.renewsAt))}`
                     : null,
-                billingHref: computer.given ? null : cloudComputerBillingPortalPath,
+                billingHref: computer.given || computer.renewalFailed ? null : cloudComputerBillingPortalPath,
                 pageHref: cloudComputerPortalPath,
               }
             : null,

@@ -9,6 +9,7 @@ integration("a lapse that is over, while lapses delete nothing", () => {
   const { deletesLapsed: _, ...options } = f.cloudOptions;
   const cloud = new CloudComputerStore(database, options);
   const minute = 60_000;
+  const noGrace = () => database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
   const later = (ms: number) => (f.now = new Date(+f.now + ms));
   /** One pass, and what its watch said of lapses. */
   const pass = async () => {
@@ -48,12 +49,12 @@ integration("a lapse that is over, while lapses delete nothing", () => {
       expect(id === gift.id).toBe(replacement === "in place");
       expect(await cloud.show(id)).not.toHaveProperty("lapseDeletesAt");
       later(minute);
+      await noGrace();
       subscriptions.set(order.subscription, { ...order.details, status: "past_due" });
       await pass();
-      const lapseDeletesAt = new Date(+f.now + billingLapseKeptMilliseconds).toISOString();
-      expect(await cloud.show(id)).toMatchObject({ lapseDeletesAt });
+      expect(await cloud.show(id)).not.toHaveProperty("lapseDeletesAt");
       expect(await cloud.listForAccount(account.id)).toContainEqual(
-        expect.objectContaining({ id, lapseDeletesAt }),
+        expect.objectContaining({ id, renewalFailed: true }),
       );
       later(billingLapseKeptMilliseconds);
       expect(await pass()).toMatchObject([{ computerId: id, minutes: 0 }]);
@@ -104,6 +105,7 @@ integration("a lapse that is over, while lapses delete nothing", () => {
   });
 
   it("is reported each pass and deletes nothing, until it is paid or somebody deletes it", async () => {
+    await noGrace();
     const [paysLater, deletes] = [await buy(), await buy()];
     for (const { order } of [paysLater, deletes])
       subscriptions.set(order.subscription, { ...order.details, status: "past_due" });
@@ -121,9 +123,7 @@ integration("a lapse that is over, while lapses delete nothing", () => {
           billingLapsedAt: lapsedAt,
           deletionRequestedAt: null,
         });
-        expect(await cloud.show(id)).toMatchObject({
-          lapseDeletesAt: new Date(+lapsedAt + billingLapseKeptMilliseconds).toISOString(),
-        });
+        expect(await cloud.show(id)).not.toHaveProperty("lapseDeletesAt");
         expect(due).toContainEqual({
           event: "account.cloud_computer.deletion_due",
           computerId: id,

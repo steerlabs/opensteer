@@ -184,6 +184,15 @@ function alert(refusal: CloudComputerRefusal | null): string {
     : "";
 }
 
+export function renewalNotice(computer?: CloudComputerView): string {
+  if (!computer?.renewalFailed) return "";
+  const until = computer.billingGraceUntil;
+  const detail = until
+    ? `Update your card by ${day(until)} at ${until.slice(11, 16)} UTC to avoid a pause.`
+    : "Your computer is paused. Nothing has been deleted.";
+  return `<div class="alert" role="alert"><p class="alert__title">Your Cloud Computer renewal payment failed.</p><p class="lead">${escapeHtml(detail)}</p><a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a></div>`;
+}
+
 function note(text: string | null): string {
   return text ? `<p class="lead" role="status">${escapeHtml(text)}</p>` : "";
 }
@@ -344,7 +353,7 @@ export function cloudComputerLandingBody(input: {
     : `${
         computer.canResubscribe
           ? `<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.plan.restart"))}</a>`
-          : computer.given && computer.lapseDeletesAt && !computer.canReturn
+          : (computer.renewalFailed && !computer.billingGraceUntil) || (computer.given && computer.lapseDeletesAt && !computer.canReturn)
             ? "" // Only the operator brings back what they took back.
             : computer.status === "suspended"
               ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
@@ -361,7 +370,7 @@ export function cloudComputerLandingBody(input: {
   return page({
     account,
     ...lead,
-    content: `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${folder}${status}${address}${egress}${details(computer)}</ul>
+    content: `${renewalNotice(computer)}${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="panel">${folder}${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
     ${computer.status === "ready" && computer.workspace ? `${linuxWorkspace(computer.id, computer.workspace, personal, hideAppGuide)}${linuxSettings({ id: computer.id, path: cloudComputerWorkspacePortalPath, workspace: computer.workspace, summary: computer.given ? "given" : personal ? "personal" : "linux", guest })}` : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     ${
@@ -376,7 +385,7 @@ export function cloudComputerLandingBody(input: {
               : cloudWords("cloud.given"),
           )
         : `<h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2><p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
-    <a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>`
+    ${computer.renewalFailed ? "" : `<a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>`}`
     }
     <div class="stack">${power}</div>`,
   });
@@ -704,7 +713,7 @@ export function cloudComputerSetupBody(input: {
     description: opensHere
       ? "Opensteer opens here when it’s ready."
       : `${cloudWords("cloud.step.machineDetail")} ${cloudWords("cloud.web.preparing.refresh")}`,
-    content: `${alert(input.refusal ?? null)}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
+    content: `${renewalNotice(input.computer)}${alert(input.refusal ?? null)}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
       opensHere
         ? `You can close this tab. Next time, ${input.portalHost} opens it for you.`
         : cloudWords("cloud.preparing.footer"),
@@ -744,7 +753,7 @@ function firstTaskBody(input: {
   const page = frame({
     title: cloudWords("cloud.first.title"),
     description: cloudWords("cloud.first.keep"),
-    content: `<div class="first-task"><label class="field field--text"><textarea id="job" autocomplete="off" rows="4" maxlength="2000" aria-label="${escapeHtml(cloudWords("cloud.first.title"))}" placeholder="${escapeHtml(cloudWords("cloud.first.placeholder"))}"></textarea></label>${firstTasks
+    content: `${renewalNotice(input.computer)}<div class="first-task"><label class="field field--text"><textarea id="job" autocomplete="off" rows="4" maxlength="2000" aria-label="${escapeHtml(cloudWords("cloud.first.title"))}" placeholder="${escapeHtml(cloudWords("cloud.first.placeholder"))}"></textarea></label>${firstTasks
       .map(
         ([title, detail, text]) =>
           `<button class="idea" type="button" data-text="${escapeHtml(cloudWords(text))}"><span class="row__title">${escapeHtml(cloudWords(title))}</span><span class="row__detail">${escapeHtml(cloudWords(detail))}</span></button>`,

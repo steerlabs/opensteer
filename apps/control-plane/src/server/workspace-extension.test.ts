@@ -47,13 +47,14 @@ vi.mock("../cloud-computers/store.js", () => ({
 }));
 
 const database = startup.database as unknown as ReturnType<typeof createControlPlaneDatabase>;
+const billing: NonNullable<ControlPlaneConfig["cloudComputers"]>["billing"] = { tax: false, plans: [] };
 const config = {
   publicOrigin: new URL("https://account.example.test:8443/"),
   portalOrigin: new URL("https://portal.example.test"),
   connectDomain: "connect.example.test",
   nativeOAuthClients: opensteerAccountNativeOAuthClients,
   adoptionOperationKey: "A".repeat(43),
-  cloudComputers: { stripeKey: "sk_test_example", billing: { tax: false, plans: [] } },
+  cloudComputers: { stripeKey: "sk_test_example", billing },
 } as ControlPlaneConfig;
 
 const provider: WorkspaceProvider = {
