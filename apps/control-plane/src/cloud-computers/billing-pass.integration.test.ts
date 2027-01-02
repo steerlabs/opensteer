@@ -227,6 +227,40 @@ integration("the billing pass", () => {
     expect(stripe.cancel).toHaveBeenCalledTimes(1);
   });
 
+  it("finishes a confirmed cancellation after voiding makes Stripe report active", async () => {
+    const { id, order, account, deadline } = await failRenewal();
+    stripe.voidInvoice.mockImplementationOnce(async () => {
+      subscriptions.set(order.subscription, {
+        ...order.details,
+        latest_invoice: { ...open, status: "void" },
+      });
+      throw new Error("Lost void");
+    });
+    await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toThrow("Lost void");
+    expect(await row(id)).toMatchObject({ state: "active", billingCancelRequested: true });
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({
+      state: "suspended",
+      billingStatus: "canceled",
+      billingCancelRequested: false,
+    });
+    expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
+  });
+
+  it("uses the original invoice when an unpaid subscription has a newer draft", async () => {
+    const { id, order, deadline } = await failRenewal();
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "unpaid",
+      latest_invoice: { id: "in_later", status: "draft", attempt_count: 0 },
+    });
+    stripe.invoice.mockResolvedValueOnce(open);
+    f.now = deadline;
+    await cloud.reconcileBilling(failed);
+    expect(stripe.voidInvoice).toHaveBeenCalledExactlyOnceWith(open.id);
+    expect(await row(id)).toMatchObject({ state: "suspended", billingStatus: "canceled" });
+  });
+
   it("keeps a renewal paid as the deadline passes", async () => {
     const { id, order, deadline } = await failRenewal();
     f.now = deadline;

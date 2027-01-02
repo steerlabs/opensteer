@@ -142,6 +142,8 @@ const reservationMs = 30 * 60_000;
 const checkoutLifetimeMs = 40 * 60_000;
 const checkoutCreationWindowMs = 31 * 60_000;
 const paidFulfillmentDeadlineMs = 15 * 60_000;
+// A paid webhook may have beaten the confirmation posted at the deadline.
+const renewalConfirmationMs = 5 * 60_000;
 /** A deleted Cloud Computer still unsettled with Stripe this long after its request is reported. */
 const unsettledDeletionMs = 60 * 60_000;
 const emptyDigest = "0".repeat(64);
@@ -1006,6 +1008,12 @@ export class CloudComputerStore {
       .where("accountId", "=", accountId)
       .where("id", "=", id)
       .where("billingLastGraceUntil", "=", until)
+      .where((eb) =>
+        eb.or([
+          eb("billingGraceUntil", "=", until),
+          eb("billingLastGraceUntil", ">", new Date(+this.#now() - renewalConfirmationMs)),
+        ]),
+      )
       .where("billingStatus", "=", "active")
       .where("leftAt", "is", null)
       .where("deletionRequestedAt", "is", null)
@@ -1362,6 +1370,7 @@ export class CloudComputerStore {
       await writeAttempt
         .set({ status: "completed", timeZone: null, stripeSessionId: checkout.id })
         .executeTakeFirst();
+      return undefined;
     });
     if (due) await db.transaction().execute((tx) => this.#refreshSubscription(tx, due));
   }
@@ -1742,14 +1751,17 @@ export class CloudComputerStore {
     const samePlan = matches && !subscription.pause_collection;
     // A void can itself make a subscription active. After a lost answer finish the
     // cancellation instead of treating that change as a successful payment.
-    const voided = row.billingGraceUntil && subscription.latest_invoice?.status === "void";
+    const stillUnpaid =
+      row.billingGraceUntil &&
+      billing === "active" &&
+      subscription.latest_invoice?.status !== "paid";
     const eligible =
       row.billingStatus === "active" ||
       row.billingStatus === "past_due" ||
       row.billingStatus === "unpaid" ||
       row.billingGraceUntil;
     const deadline =
-      (failed || voided) && eligible && !row.billingPaidUntil
+      (failed || stillUnpaid) && eligible && !row.billingPaidUntil
         ? (row.billingGraceUntil ?? (await this.billing.graceUntil(tx, "computer", now)))
         : null;
     const invoiceId =
@@ -1783,7 +1795,14 @@ export class CloudComputerStore {
     }
     const billingLastGraceUntil =
       billingGraceUntil ??
-      (row.billingCancelRequested && status === "active" ? null : row.billingLastGraceUntil);
+      (status === "canceled" && (row.billingGraceUntil || row.billingStatus === "canceled")
+        ? row.billingLastGraceUntil
+        : status === "active" &&
+            !row.billingCancelRequested &&
+            row.billingLastGraceUntil &&
+            +row.billingLastGraceUntil + renewalConfirmationMs > +now
+          ? row.billingLastGraceUntil
+          : null);
     const billingGraceInvoice = billingGraceUntil ? invoiceId : null;
     const renewsAt =
       billingGraceUntil || billingPaidUntil || row.billingCancelRequested
@@ -1803,6 +1822,7 @@ export class CloudComputerStore {
           : (row.billingLapsedAt ?? now);
     if (
       !row.billingCancelRequested &&
+      billingLastGraceUntil?.getTime() === row.billingLastGraceUntil?.getTime() &&
       billingPaidUntil?.getTime() === row.billingPaidUntil?.getTime() &&
       billingGraceInvoice === row.billingGraceInvoice &&
       status === row.billingStatus &&
@@ -6018,7 +6038,7 @@ function view(
       (row.billingStatus === "active" && row.billingGraceUntil))
       ? {
           renewalFailed: true as const,
-          ...(row.billingGraceUntil && row.billingStatus === "active"
+          ...(row.billingGraceUntil && !row.billingCancelRequested && row.billingStatus === "active"
             ? { billingGraceUntil: row.billingGraceUntil.toISOString() }
             : {}),
         }

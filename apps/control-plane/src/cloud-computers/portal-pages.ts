@@ -192,12 +192,12 @@ export function renewalNotice(computer?: CloudComputerView): string {
     computer.status === "suspended" && computer.reasonCode === "cloud-computer-owner-suspended";
   const effect = suspended
     ? "Your computer stays off until you resume it, even if payment succeeds."
-    : "Your computer will pause if the payment fails.";
+    : "Your computer will pause if the renewal is still unpaid at that time.";
   const detail = until
     ? `Your card may be tried again until ${day(until)} at ${until.slice(11, 16)} UTC. If the renewal is still unpaid then, your subscription will end. ${effect} We’ll keep everything.`
     : computer.canResubscribe
       ? `Your computer is paused. Nothing has been deleted. There are no more charges for this subscription. Buy again to start a new billing period on the same computer.${suspended ? " Buying again also resumes it." : ""}`
-      : "We’re checking your subscription. Check back before making another payment.";
+      : "We’re checking your subscription with Stripe. Check back before making another payment.";
   const actions = until
     ? `<a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a>
     <details class="confirm"><summary class="btn">Cancel subscription</summary>

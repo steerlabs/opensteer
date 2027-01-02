@@ -271,6 +271,12 @@ const stripe = {
     url: null,
     payment: undefined,
   }),
+  invoice: async () => {
+    throw new Error("Unexpected invoice");
+  },
+  voidInvoice: async () => "void" as const,
+  voidOpenInvoices: async () => undefined,
+  cancelAtPeriodEnd: async () => undefined,
   refundCheckout: async () => true,
   deleteIdleCustomer: async () => true,
   createCustomer: async ({ accountId }) => `cus_${accountId.replaceAll("-", "")}`,

@@ -144,6 +144,12 @@ const unusedStripe: StripeBilling = {
     throw new Error("Stripe subscription is unused in wire test");
   },
   cancel: async () => undefined,
+  invoice: async () => {
+    throw new Error("Unexpected invoice");
+  },
+  voidInvoice: async () => "void" as const,
+  voidOpenInvoices: async () => undefined,
+  cancelAtPeriodEnd: async () => undefined,
   refundCheckout: async () => false,
   deleteIdleCustomer: async () => true,
   createCustomer: async () => {
