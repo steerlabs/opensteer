@@ -167,6 +167,7 @@ it("sends form-encoded Checkout and Billing Portal requests and redacts Stripe f
         mode: "subscription",
         "allowed_payment_method_types[0]": "card",
         payment_method_collection: "always",
+        billing_address_collection: "required",
         "line_items[0][price]": "price_1",
         "line_items[0][quantity]": "1",
         client_reference_id: accountId,

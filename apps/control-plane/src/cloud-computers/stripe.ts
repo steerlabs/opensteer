@@ -317,13 +317,13 @@ export class CloudComputerStripe {
         mode: "subscription",
         "allowed_payment_method_types[0]": "card",
         payment_method_collection: "always",
+        billing_address_collection: "required",
         customer: customerId.parse(input.customer),
         // The person pays in the currency of the price they saw, which is the one we expect back.
         "adaptive_pricing[enabled]": "false",
         ...(this.#options.tax
           ? {
               "automatic_tax[enabled]": "true",
-              billing_address_collection: "required",
               "customer_update[address]": "auto",
             }
           : {}),

@@ -135,7 +135,9 @@ type Computer = Selectable<CloudComputerTable>;
 type Mutation =
   "suspend" | "resume" | "delete" | "operator-suspend" | "operator-unsuspend" | "reissue";
 const bootstrapLifetimeMs = 20 * 60_000;
-// Stripe takes no less than half an hour. A place nobody pays for is soon free again.
+// Hold the place from reservation. Stripe needs at least 30 minutes from creation,
+// even on a retry, so its own later expiry is a fallback if the pass is down.
+const reservationMs = 30 * 60_000;
 const checkoutLifetimeMs = 40 * 60_000;
 const checkoutCreationWindowMs = 31 * 60_000;
 const paidFulfillmentDeadlineMs = 15 * 60_000;
@@ -689,7 +691,8 @@ export class CloudComputerStore {
         throw new ControlPlaneError("conflict", "This checkout is complete", {
           reason: "cloud-computer-checkout-complete",
         });
-      if (replay?.url && !existing?.deletionRequestedAt) return { url: replay.url };
+      if (replay?.url && !existing?.deletionRequestedAt && +now < +replay.createdAt + reservationMs)
+        return { url: replay.url };
       const expiresAt = replay?.expiresAt ?? new Date(now.getTime() + checkoutLifetimeMs);
       if (expiresAt.getTime() - now.getTime() < checkoutCreationWindowMs)
         throw new ControlPlaneError("conflict", "Checkout is awaiting confirmation from Stripe", {
@@ -710,6 +713,7 @@ export class CloudComputerStore {
           open?.url &&
           !open.paidAt &&
           open.expiresAt > now &&
+          +now < +open.createdAt + reservationMs &&
           open.personalLinux === purchaseMode &&
           open.stripePriceId === this.#options.config.stripePriceId &&
           open.targetComputerId === (existing?.id ?? null)
@@ -884,6 +888,7 @@ export class CloudComputerStore {
         : undefined;
       const close =
         !owner ||
+        +this.#now() >= +row.createdAt + reservationMs ||
         Boolean(deleting) ||
         ((!target || isGiven(target.stripeSubscriptionId)) &&
           (await this.billing.salesStopped("computer", tx)));
