@@ -23,9 +23,14 @@ type Session = NonNullable<Awaited<ReturnType<StripeBilling["findCheckout"]>>>;
 type Payment = NonNullable<Session["payment"]>;
 
 const minuteMs = 60_000;
-/** Stripe takes no less than half an hour. A place nobody pays for is soon free again. */
-const orderLifetimeMs = 40 * minuteMs;
-/** With less left than this Stripe makes no card page any more. */
+/** How long a place is held before we close its card page at Stripe and free it. */
+const orderLifetimeMs = 30 * minuteMs;
+/**
+ * Stripe requires `expires_at` to be at least 30 minutes ahead, plus room to make the page.
+ * Fixed from `order.expiresAt` so retries send the same parameters under one request key.
+ */
+const stripePageExtraMs = 5 * minuteMs;
+/** With less left on Stripe's `expires_at` than this, Stripe may refuse to make the page. */
 const pageNeedsMs = 31 * minuteMs;
 /** Longer than any request to Stripe lasts. */
 const requestOverMs = 2 * minuteMs;
@@ -33,6 +38,8 @@ const requestOverMs = 2 * minuteMs;
 const deliveredWithinMs = 15 * minuteMs;
 /** How long the page tells somebody that their money is on its way back. */
 const refundShownMs = 14 * 24 * 60 * minuteMs;
+
+const stripeExpiresAt = (expiresAt: Date) => new Date(+expiresAt + stripePageExtraMs);
 
 /** What an order says to its person, besides the browser itself. */
 export type BrowserOrderView =
@@ -119,7 +126,7 @@ export class BrowserOrders {
       order.terms === consent.terms &&
       (order.url
         ? order.expiresAt > this.#now()
-        : +order.expiresAt - +this.#now() >= pageNeedsMs);
+        : +stripeExpiresAt(order.expiresAt) - +this.#now() >= pageNeedsMs);
     const before = await this.#open(this.#db, accountId);
     if (before && !usable(before)) await this.settle(before.requestId, { close: true });
 
@@ -183,7 +190,7 @@ export class BrowserOrders {
       product: "browser",
       customer: await this.#billing.customer(accountId),
       priceId,
-      expiresAt,
+      expiresAt: stripeExpiresAt(expiresAt),
       ...(this.#page ? { returnUrl: this.#page } : {}),
     });
     const stored = await this.#db
@@ -250,7 +257,8 @@ export class BrowserOrders {
     }
     if (!session) {
       // Its card page may be on its way. Otherwise there is none, or one whose address nobody has.
-      if (close || +now - +order.askedAt >= requestOverMs) await this.#end(db, order);
+      if (close || order.expiresAt <= now || +now - +order.askedAt >= requestOverMs)
+        await this.#end(db, order);
       return;
     }
     const over =

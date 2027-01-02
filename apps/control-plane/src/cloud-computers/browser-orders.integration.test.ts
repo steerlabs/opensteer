@@ -301,10 +301,67 @@ integration("buying a browser", () => {
     await winner.post({ action: "cancel" });
     expect([...pages.values()].map(({ status }) => status)).toEqual(["expired"]);
     const url = await loser.buy();
-    // It runs out at Stripe.
-    later(41 * 60_000);
+    const held = [...pages.values()].find((one) => one.url === url)!;
+    // Stripe requires at least 30 minutes on `expires_at`, plus room to create the page.
+    expect(held.input.expiresAt!.getTime() - +f.now).toBeGreaterThanOrEqual(31 * 60_000);
+    // Still held at 29 minutes.
+    stripe.expireCheckout.mockClear();
+    later(29 * 60_000);
     expect(await pass()).toEqual([]);
+    expect(stripe.expireCheckout).not.toHaveBeenCalled();
+    expect(await orders.buy(winner.id, "google", consent, small)).toEqual({ refused: "full" });
+    // At 30 minutes, the open page is expired at Stripe before the place is freed.
+    later(60_000);
+    stripe.expireCheckout.mockRejectedValueOnce(new Error("Stripe is down"));
+    expect(await pass()).toHaveLength(1);
+    expect(await orders.buy(winner.id, "google", consent, small)).toEqual({ refused: "full" });
+    expect(await pass()).toEqual([]);
+    expect(stripe.expireCheckout).toHaveBeenCalledWith(held.id);
+    expect(held.status).toBe("expired");
     expect(await winner.buy()).not.toBe(url);
+  });
+
+  it("gives the browser when a page is paid as the 30-minute hold ends", async () => {
+    await open(1);
+    const [buyer, waiting] = [await person(), await person()];
+    const url = await buyer.buy();
+    const page = [...pages.values()].find((one) => one.url === url)!;
+    later(30 * 60_000);
+    // Still open when looked up, then paid before Stripe expires it: Stripe returns the paid page.
+    stripe.expireCheckout.mockImplementationOnce(async () => {
+      pay(url);
+      return answer(page);
+    });
+    expect(await pass()).toEqual([]);
+    expect(stripe.expireCheckout).toHaveBeenCalledWith(page.id);
+    expect(await buyer.access()).toBe("ready");
+    expect(await states()).toEqual(["completed"]);
+    expect(stripe.refundCheckout).not.toHaveBeenCalled();
+    expect(stripe.cancel).not.toHaveBeenCalled();
+    expect(await orders.buy(waiting.id, "google", consent, small)).toEqual({ refused: "full" });
+  });
+
+  it("gives the money back when a page is paid at 30 minutes but cannot be given", async () => {
+    await open(1);
+    const [buyer, next] = [await person(), await person()];
+    const url = await buyer.buy();
+    const page = [...pages.values()].find((one) => one.url === url)!;
+    await door.stop(buyer.id, true);
+    later(30 * 60_000);
+    // Still open when looked up, then paid before Stripe expires it.
+    let subscription = "";
+    stripe.expireCheckout.mockImplementationOnce(async () => {
+      ({ subscription } = pay(url));
+      return answer(page);
+    });
+    expect(await pass()).toEqual([]);
+    expect(stripe.expireCheckout).toHaveBeenCalledWith(page.id);
+    expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(subscription);
+    expect(stripe.refundCheckout).toHaveBeenCalledTimes(1);
+    expect(await states()).toEqual(["refunded"]);
+    expect(await buyer.access()).toBe("stopped");
+    // The place is free again for somebody else.
+    expect(await next.buy()).not.toBe(url);
   });
 
   it("lets go of an order that never got a card page", async () => {
