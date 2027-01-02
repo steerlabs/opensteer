@@ -992,6 +992,29 @@ export class CloudComputerStore {
       });
   }
 
+  async cancelRenewal(accountId: ControlPlaneAccountId, id: CloudComputerId, until: Date) {
+    // Commit the request before contacting Stripe. Only this lapse on this purchase can
+    // be cancelled, even if the form arrives just after an invoice.paid webhook.
+    const pending = await this.#db
+      .updateTable("cloudComputers")
+      .set({ billingCancelRequested: true })
+      .where("accountId", "=", accountId)
+      .where("id", "=", id)
+      .where("billingLastGraceUntil", "=", until)
+      .where("billingStatus", "=", "active")
+      .where("leftAt", "is", null)
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .returning("stripeSubscriptionId")
+      .executeTakeFirst();
+    if (!pending)
+      throw new ControlPlaneError("conflict", "This renewal has changed. Check your subscription.");
+    await this.#db
+      .transaction()
+      .execute((tx) => this.#refreshSubscription(tx, pending.stripeSubscriptionId));
+    await syncComputerAccess(this.#db, id);
+  }
+
   async billingPortal(accountId: ControlPlaneAccountId) {
     const billing = await this.#db
       .selectFrom("cloudComputers")
@@ -1236,6 +1259,8 @@ export class CloudComputerStore {
             billingCurrency: attempt.currency,
             billingStatus: billing,
             billingGraceUntil: null,
+            billingLastGraceUntil: null,
+            billingCancelRequested: false,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
             ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
@@ -1671,20 +1696,44 @@ export class CloudComputerStore {
     // The access checks (including Home leases and browser grants) all use billingStatus.
     // Keep that entitlement active only for a renewal of the same, already active subscription.
     // A first checkout that was never current must not acquire access on the next pass.
-    const overdue = billing === "past_due" && matches && !subscription.pause_collection;
+    const overdue =
+      !row.billingCancelRequested &&
+      billing === "past_due" &&
+      matches &&
+      !subscription.pause_collection;
     const billingGraceUntil = overdue
       ? (row.billingGraceUntil ??
         (row.billingStatus === "active"
           ? await this.billing.graceUntil(tx, "computer", now)
           : null))
       : null;
-    const status =
+    let status =
       billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
         ? "active"
         : billing === "active" && !matches
           ? "inactive"
           : billing;
-    const renewsAt = billingGraceUntil ? null : subscriptionRenewal(subscription, status);
+    if (row.billingCancelRequested) {
+      const invoice = subscription.latest_invoice;
+      const stripe = this.#options.stripe;
+      const paid =
+        (billing === "active" && invoice?.status === "paid") ||
+        (invoice?.status === "open" &&
+          invoice.id &&
+          (await stripe.voidInvoice(invoice.id)) === "paid");
+      if (paid) {
+        if (!subscription.cancel_at_period_end) await stripe.cancelAtPeriodEnd(id);
+        status = matches && !subscription.pause_collection ? "active" : "inactive";
+      } else {
+        if (billing !== "canceled") await stripe.cancel(id);
+        await stripe.voidOpenInvoices(id);
+        status = "canceled";
+      }
+    }
+    const renewsAt =
+      billingGraceUntil || row.billingCancelRequested
+        ? null
+        : subscriptionRenewal(subscription, status);
     const nextState = desiredState(row, status);
     if (nextState !== "active" && row.adoptDeploymentId) {
       if (row.adoptDeploymentId !== adoptingDeploymentId)
@@ -1698,6 +1747,7 @@ export class CloudComputerStore {
           ? now
           : (row.billingLapsedAt ?? now);
     if (
+      !row.billingCancelRequested &&
       status === row.billingStatus &&
       billingGraceUntil?.getTime() === row.billingGraceUntil?.getTime() &&
       renewsAt?.getTime() === row.renewsAt?.getTime() &&
@@ -1710,6 +1760,10 @@ export class CloudComputerStore {
       .set({
         billingStatus: status,
         billingGraceUntil,
+        billingLastGraceUntil:
+          billingGraceUntil ??
+          (row.billingCancelRequested && status === "active" ? null : row.billingLastGraceUntil),
+        billingCancelRequested: false,
         billingLapsedAt,
         renewsAt,
         ...transition(row, nextState, now, this.#stableMs),
@@ -5843,7 +5897,8 @@ function view(
     !row.deletionRequestedAt &&
     !row.leftAt &&
     row.state !== "deleted" &&
-    (row.billingStatus === "past_due" ||
+    ((row.billingStatus === "canceled" && row.billingLastGraceUntil) ||
+      row.billingStatus === "past_due" ||
       row.billingStatus === "unpaid" ||
       (row.billingStatus === "active" && row.billingGraceUntil))
       ? {

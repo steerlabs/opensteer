@@ -9,7 +9,9 @@ BEGIN
   SET LOCAL lock_timeout = '2s';
   PERFORM pg_advisory_xact_lock(hashtextextended('billing-schema', 0));
   IF to_regclass('public.billing_settings') IS NOT NULL THEN RETURN; END IF;
-  ALTER TABLE public.cloud_computers ADD COLUMN IF NOT EXISTS billing_grace_until timestamptz;
+  ALTER TABLE public.cloud_computers ADD COLUMN IF NOT EXISTS billing_grace_until timestamptz,
+    ADD COLUMN IF NOT EXISTS billing_last_grace_until timestamptz,
+    ADD COLUMN IF NOT EXISTS billing_cancel_requested boolean NOT NULL DEFAULT false;
   -- No foreign key: the customer is still to be deleted at Stripe once the Account is gone.
   CREATE TABLE public.billing_customers (
     account_id text PRIMARY KEY,

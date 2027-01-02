@@ -70,6 +70,10 @@ export interface CloudComputerTable {
   billingLapsedAt: Generated<Date | null>;
   /** A renewal failed. Access remains active until Stripe still reports it overdue at this point. */
   billingGraceUntil: Generated<Date | null>;
+  /** Identifies the notice even if payment reached us just before the form did. */
+  billingLastGraceUntil: Generated<Date | null>;
+  /** A confirmed request survives a lost Stripe response. */
+  billingCancelRequested: Generated<boolean>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
   leftAt: NullableTimestamp;
   /** When an operator took a given one back: its person can't turn it on again, only `give` can. */

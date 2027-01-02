@@ -24,11 +24,13 @@ import {
   cloudComputerAgreementBody,
   cloudComputerAgreePortalPath,
   cloudComputerBillingPortalPath,
+  cloudComputerCancelPortalPath,
   cloudComputerCheckoutBody,
   cloudComputerCheckoutPortalPath,
   cloudComputerLandingBody,
   cloudComputerLineBody,
   cloudComputerLinePortalPath,
+  cloudComputerManagePortalPath,
   cloudComputerOtherAddressBody,
   cloudComputerPortalPath,
   cloudComputerPaymentBody,
@@ -297,6 +299,33 @@ export function registerCloudComputerPortal(
         refusal.refusal,
       );
     }
+  });
+
+  app.post(cloudComputerCancelPortalPath, { bodyLimit: 256 }, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    requireExactOrigin(request, portalOrigin.origin);
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    if (!session) return signIn(reply, cloudComputerManagePortalPath);
+    const { id, until } = z
+      .strictObject({ id: CloudComputerIdSchema, until: z.iso.datetime() })
+      .parse(parseForm(request.body));
+    try {
+      await cloudComputers.cancelRenewal(accountOf(session), id, new Date(until));
+    } catch (error) {
+      const refusal = refused(error);
+      if (!refusal) throw error;
+      return renderLanding(reply.code(refusal.status), cloudComputers, session, {
+        refusal: refusal.refusal,
+        notice: null,
+      });
+    }
+    return renderLanding(reply, cloudComputers, session, {
+      notice:
+        "Subscription canceled. If your renewal was paid, you have access through the paid period.",
+      refusal: null,
+    });
   });
 
   app.get(cloudComputerBillingPortalPath, async (request, reply) => {

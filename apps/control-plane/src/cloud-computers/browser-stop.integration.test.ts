@@ -140,6 +140,9 @@ integration("owner /stop page for cloud browsers", () => {
     keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
+    cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
+    voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
+    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
     cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
   } satisfies StripeBilling;
 

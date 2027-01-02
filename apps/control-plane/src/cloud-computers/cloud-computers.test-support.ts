@@ -170,6 +170,9 @@ export function cloudComputerFixture(
     keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
+    cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
+    voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
+    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
       subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
     }),
@@ -513,6 +516,9 @@ export function cloudComputerFixture(
     stripe.subscription.mockClear();
     stripe.portal.mockClear();
     stripe.cancel.mockClear();
+    stripe.cancelAtPeriodEnd.mockClear();
+    stripe.voidInvoice.mockClear();
+    stripe.voidOpenInvoices.mockClear();
     stripe.validatePortal.mockReset().mockResolvedValue(undefined);
     stripe.expireCheckout.mockClear();
     stripe.refundCheckout.mockReset().mockResolvedValue(true);

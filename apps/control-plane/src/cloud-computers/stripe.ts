@@ -625,6 +625,55 @@ export class CloudComputerStripe {
     return found.data.map(({ id }) => id);
   }
 
+  async cancelAtPeriodEnd(id: string): Promise<void> {
+    const result = await this.#request(
+      `subscriptions/${subscriptionId.parse(id)}`,
+      z.object({ id: subscriptionId, cancel_at_period_end: z.literal(true) }),
+      { cancel_at_period_end: "true", proration_behavior: "none" },
+    );
+    if (result.id !== id)
+      throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
+  }
+
+  /** A refusal can mean the card payment won. Only a final answer settles the race. */
+  async voidInvoice(id: string): Promise<"paid" | "void"> {
+    const path = `invoices/${stripeToken("in").parse(id)}`;
+    const final = z.object({ id: z.literal(id), status: z.enum(["paid", "void"]) });
+    try {
+      return (await this.#request(`${path}/void`, final, {})).status;
+    } catch {
+      return (await this.#request(path, final)).status;
+    }
+  }
+
+  /** Cancel stops automatic collection but leaves finalized invoices payable. */
+  async voidOpenInvoices(id: string): Promise<void> {
+    const query = new URLSearchParams({
+      subscription: subscriptionId.parse(id),
+      status: "open",
+      limit: "100",
+    });
+    const page = z.object({
+      has_more: z.boolean(),
+      data: z.array(
+        z.object({
+          id: stripeToken("in"),
+          status: z.literal("open"),
+          parent: z.object({ subscription_details: z.object({ subscription: z.literal(id) }) }),
+        }),
+      ),
+    });
+    for (;;) {
+      const invoices = await this.#request(`invoices?${query}`, page);
+      for (const invoice of invoices.data) await this.voidInvoice(invoice.id);
+      if (!invoices.has_more) return;
+      const last = invoices.data.at(-1);
+      if (!last || last.id === query.get("starting_after"))
+        throw new ControlPlaneError("unavailable", "Stripe invoice pagination was incomplete");
+      query.set("starting_after", last.id);
+    }
+  }
+
   async cancel(id: string): Promise<void> {
     const canceled = z.object({ id: subscriptionId, status: z.literal("canceled") });
     const result = await this.#request(
@@ -683,6 +732,9 @@ export type StripeBilling = Pick<
   | "portal"
   | "subscription"
   | "cancel"
+  | "cancelAtPeriodEnd"
+  | "voidInvoice"
+  | "voidOpenInvoices"
   | "findCheckout"
   | "validateOffer"
   | "expireCheckout"

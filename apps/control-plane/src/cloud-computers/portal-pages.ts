@@ -50,6 +50,7 @@ export const cloudComputerAgreePortalPath = "/cloud-computer/agree";
 /** The person's page of their computer, where it can be deleted, also for who doesn't agree. */
 export const cloudComputerManagePortalPath = `${cloudComputerPortalPath}?manage`;
 export const cloudComputerCheckoutPortalPath = "/cloud-computer/checkout";
+export const cloudComputerCancelPortalPath = "/cloud-computer/cancel";
 export const cloudComputerBillingPortalPath = "/cloud-computer/billing";
 export const cloudComputerWorkspacePortalPath = "/cloud-computer/workspace";
 export const cloudComputerWorkspaceAnchor = `${cloudComputerPortalPath}#linux-workspace`;
@@ -190,7 +191,17 @@ export function renewalNotice(computer?: CloudComputerView): string {
   const detail = until
     ? `Update your card by ${day(until)} at ${until.slice(11, 16)} UTC to avoid a pause.`
     : "Your computer is paused. Nothing has been deleted.";
-  return `<div class="alert" role="alert"><p class="alert__title">Your Cloud Computer renewal payment failed.</p><p class="lead">${escapeHtml(detail)}</p><a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a></div>`;
+  const actions = until
+    ? `<a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a>
+    <details class="confirm"><summary class="btn">Cancel subscription</summary>
+    <p class="lead">Your computer will pause now. We’ll keep everything and stop further charges. If the payment has just gone through, you can use the computer until the paid period ends.</p>
+    <form method="post" action="${cloudComputerCancelPortalPath}">
+      <input type="hidden" name="id" value="${escapeHtml(computer.id)}">
+      <input type="hidden" name="until" value="${escapeHtml(until)}">
+      <button class="btn btn--destructive" type="submit">Confirm cancellation</button>
+    </form></details>`
+    : "";
+  return `<div class="alert" role="alert"><p class="alert__title">Your Cloud Computer renewal payment failed.</p><p class="lead">${escapeHtml(detail)}</p>${actions}</div>`;
 }
 
 function note(text: string | null): string {

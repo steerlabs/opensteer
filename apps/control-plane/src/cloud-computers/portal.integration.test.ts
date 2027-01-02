@@ -105,7 +105,12 @@ integration("Cloud Computer website pages", () => {
     keepCustomer: vi.fn<StripeBilling["keepCustomer"]>(async () => true),
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
-    cancel: vi.fn<StripeBilling["cancel"]>(async () => {}),
+    cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
+    voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
+    voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
+    cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
+      subscriptions.set(id, { ...subscriptions.get(id)!, status: "canceled" });
+    }),
   } satisfies StripeBilling;
   const auth = createControlPlaneAuth(database, {
     publicOrigin,
@@ -394,6 +399,65 @@ integration("Cloud Computer website pages", () => {
       "/auth/sign-in?return=%2Fcloud-computer%2Fcheckout",
     );
   });
+
+  it.each(["unpaid", "during", "before"] as const)(
+    "confirms cancellation against the shown renewal, payment %s",
+    async (payment) => {
+      const person = await signIn();
+      const request = randomUUID();
+      await complete(person.id, request);
+      const id = `sub_${request.replaceAll("-", "")}`;
+      const current = subscriptions.get(id)!;
+      subscriptions.set(id, {
+        ...current,
+        status: "past_due",
+        latest_invoice: { id: "in_due", status: "open", attempt_count: 1 },
+      });
+      const pass = () =>
+        cloud.reconcileBilling((error) => {
+          throw error;
+        });
+      await pass();
+      const { body } = await page("/account", person);
+      expect(body).toContain('action="/cloud-computer/cancel"');
+      expect(body).toContain("Confirm cancellation");
+      const [computer] = await cloud.listForAccount(person.id);
+      const fields = { id: computer!.id, until: computer!.billingGraceUntil! };
+      expect(body).toContain(`name="until" value="${fields.until}"`);
+      const path = "/cloud-computer/cancel";
+      expect((await post(path, person, fields, { origin: publicOrigin.origin })).status).toBe(403);
+      expect(
+        (await post(path, person, { ...fields, until: new Date(0).toISOString() })).status,
+      ).toBe(409);
+      expect(stripe.cancel).not.toHaveBeenCalled();
+      if (payment === "before") {
+        subscriptions.set(id, current);
+        await pass();
+      }
+      if (payment === "during")
+        stripe.voidInvoice.mockImplementationOnce(async () => {
+          subscriptions.set(id, current);
+          return "paid" as const;
+        });
+      const response = await post(path, person, fields);
+      expect(response.status).toBe(200);
+      expect(response.body).toContain("Subscription canceled");
+      if (payment === "unpaid") {
+        expect(stripe.voidInvoice).toHaveBeenCalledWith("in_due");
+        expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(id);
+        expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(id);
+        expect(await cloud.show(computer!.id)).toMatchObject({
+          status: "suspended",
+          canResubscribe: true,
+        });
+      } else {
+        expect(stripe.cancel).not.toHaveBeenCalled();
+        expect(stripe.cancelAtPeriodEnd).toHaveBeenCalledExactlyOnceWith(id);
+        expect(await cloud.show(computer!.id)).not.toHaveProperty("renewalFailed");
+      }
+      expect((await post(path, person, fields)).status).toBe(409);
+    },
+  );
 
   it("shows the renewal deadline and card link until payment, then clears them", async () => {
     const person = await signIn();
