@@ -276,7 +276,8 @@ integration("Cloud Computer Account service", () => {
     const billed = await requestAs(account, "GET", accountCloudComputerPath(id));
     expect(billed.json()).toMatchObject({
       status: "suspended",
-      reason: "Your subscription needs attention.",
+      reason: "Your subscription ended.",
+      canResubscribe: true,
       reasonCode: "cloud-computer-billing-problem",
     });
   });
@@ -354,6 +355,8 @@ integration("Cloud Computer Account service", () => {
     expect(await cloud.show(id)).toMatchObject({ renewalFailed: true });
     subscriptions.set(order.subscription, order.details);
     expect((await webhook("invoice.paid", invoice)).statusCode).toBe(200);
+    expect(await cloud.show(id)).not.toHaveProperty("billingGraceUntil");
+    expect(await cloud.show(id)).not.toHaveProperty("renewalFailed");
     expect((await getDesired(id))?.state).toBe("active");
     await cloud.mutate(id, "suspend", account.id);
     expect((await webhook("invoice.paid", invoice)).statusCode).toBe(200);
@@ -3477,7 +3480,7 @@ integration("Cloud Computer Account service", () => {
         .executeTakeFirstOrThrow();
       expect(afterSecondLapse).toEqual({
         state: "suspended",
-        billingStatus: "past_due",
+        billingStatus: "canceled",
         billingLapsedAt: secondLapseAt,
         deletionRequestedAt: null,
       });

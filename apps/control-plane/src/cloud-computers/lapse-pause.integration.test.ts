@@ -137,9 +137,8 @@ integration("a lapse that is over, while lapses delete nothing", () => {
       }
       expect(due).toHaveLength(2);
     }
-    expect(stripe.cancel).not.toHaveBeenCalled();
-
-    subscriptions.set(paysLater.order.subscription, paysLater.order.details);
+    expect(stripe.cancel).toHaveBeenCalledTimes(2);
+    expect((await buy(paysLater.account)).id).toBe(paysLater.id);
     await cloud.mutate(deletes.id, "delete", deletes.account.id);
     expect(await pass()).toEqual([]);
     expect(await row(paysLater.id)).toMatchObject({ state: "active", billingLapsedAt: null });

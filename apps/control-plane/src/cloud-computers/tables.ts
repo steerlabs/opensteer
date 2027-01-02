@@ -70,6 +70,10 @@ export interface CloudComputerTable {
   billingLapsedAt: Generated<Date | null>;
   /** A renewal failed. Access remains active until Stripe still reports it overdue at this point. */
   billingGraceUntil: Generated<Date | null>;
+  /** Keep the failed invoice even when Stripe creates a later draft. */
+  billingGraceInvoice: Generated<string | null>;
+  /** Paid service on a subscription Stripe already ended. */
+  billingPaidUntil: Generated<Date | null>;
   /** Identifies the notice even if payment reached us just before the form did. */
   billingLastGraceUntil: Generated<Date | null>;
   /** A confirmed request survives a lost Stripe response. */

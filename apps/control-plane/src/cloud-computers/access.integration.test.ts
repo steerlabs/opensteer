@@ -129,8 +129,7 @@ integration("stopping and releasing a Cloud Computer", () => {
     await expect(h.authenticate()).rejects.toMatchObject({ code: "unauthorized" });
     expect(await h.disabled()).toBe(true);
     expect((await h.home.ask()).statusCode).toBe(401);
-    f.subscriptions.set(subscription, details);
-    expect((await f.webhook("invoice.paid", { subscription })).statusCode).toBe(200);
+    expect((await f.buy(purchase.account)).id).toBe(h.id);
     await pass();
     expect(await cloud.operatorShow(h.id)).toMatchObject({
       state: "active",

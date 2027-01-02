@@ -106,6 +106,9 @@ integration("Cloud Computer website pages", () => {
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
+    invoice: vi.fn<StripeBilling["invoice"]>(async () => {
+      throw new Error("Unexpected invoice");
+    }),
     voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
     voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
@@ -436,7 +439,10 @@ integration("Cloud Computer website pages", () => {
       }
       if (payment === "during")
         stripe.voidInvoice.mockImplementationOnce(async () => {
-          subscriptions.set(id, current);
+          subscriptions.set(id, {
+            ...current,
+            latest_invoice: { id: "in_due", status: "paid", attempt_count: 2 },
+          });
           return "paid" as const;
         });
       const response = await post(path, person, fields);
@@ -474,7 +480,7 @@ integration("Cloud Computer website pages", () => {
     for (const path of ["/account", "/cloud-computer"]) {
       const { body } = await page(path, person);
       expect(body).toContain("renewal payment failed");
-      expect(body).toContain("UTC to avoid a pause");
+      expect(body).toContain("Your card may be tried again until");
       expect(body).toContain('href="/cloud-computer/billing">Update card');
     }
     await database
@@ -484,9 +490,10 @@ integration("Cloud Computer website pages", () => {
       .execute();
     await pass();
     expect((await page("/cloud-computer", person)).body).toContain("Nothing has been deleted");
-    subscriptions.set(id, current);
-    await pass();
-    expect((await page("/account", person)).body).not.toContain("renewal payment failed");
+    const paused = await page("/account", person);
+    expect(paused.body).toContain("no more charges");
+    expect(paused.body).toContain("new billing period on the same computer");
+    expect(paused.body).not.toContain("Update card");
   });
 
   it("buys with one explicit click, returns from Stripe to these pages, and follows setup", async () => {

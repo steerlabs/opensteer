@@ -90,11 +90,12 @@ integration("the billing pass", () => {
     expect(await row(changed.id)).toMatchObject({ billingGraceUntil: deadline, state: "active" });
     later(1);
     await cloud.reconcileBilling(failed);
-    expect(await row(changed.id)).toMatchObject({ billingStatus: "past_due", state: "suspended" });
-    says(changed.order, "active");
-    await cloud.reconcileBilling(failed);
+    expect(await row(changed.id)).toMatchObject({ billingStatus: "canceled", state: "suspended" });
+    expect(stripe.cancel).toHaveBeenCalledWith(changed.order.subscription);
+    const again = await buy(changed.account);
+    expect(again.id).toBe(changed.id);
     expect(await row(changed.id)).toMatchObject({ billingGraceUntil: null, state: "active" });
-    says(changed.order, "past_due");
+    says(again.order, "past_due");
     await cloud.reconcileBilling(failed);
     expect((await row(changed.id)).billingGraceUntil).toEqual(new Date(+f.now + 2 * 86_400_000));
   });
@@ -106,7 +107,7 @@ integration("the billing pass", () => {
       says(order, "past_due");
       await cloud.reconcileBilling(failed);
       await cloud.mutate(id, action, action === "suspend" ? account.id : undefined);
-      later(8 * 86_400_000);
+      later(6 * 86_400_000);
       await cloud.reconcileBilling(failed);
       says(order, "active");
       await cloud.reconcileBilling(failed);
@@ -131,6 +132,179 @@ integration("the billing pass", () => {
       })
       .where("id", "=", id)
       .execute();
+
+  const open = {
+    id: "in_due",
+    status: "open",
+    billing_reason: "subscription_cycle",
+    attempt_count: 1,
+  } as const;
+  const failRenewal = async () => {
+    const purchase = await buy();
+    const { order } = purchase;
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "past_due",
+      latest_invoice: open,
+    });
+    await cloud.reconcileBilling(failed);
+    return { ...purchase, deadline: (await row(purchase.id)).billingGraceUntil! };
+  };
+
+  it.each(["unpaid", "canceled", "first_payment_failure", "final_payment_failure"] as const)(
+    "holds the deadline through %s, ends collection, then restarts on the same computer",
+    async (outcome) => {
+      const { id, account, order, deadline } = await failRenewal();
+      const next: StripeSubscription = {
+        ...order.details,
+        latest_invoice: open,
+        ...(outcome === "unpaid" || outcome === "canceled"
+          ? { status: outcome, cancellation_details: { reason: "payment_failed" } }
+          : { status: "paused", status_details: { paused: { subscription: { type: outcome } } } }),
+      };
+      subscriptions.set(order.subscription, next);
+      f.now = new Date(+deadline - 1);
+      await cloud.reconcileBilling(failed);
+      expect(await row(id)).toMatchObject({ billingGraceUntil: deadline, state: "active" });
+      expect(stripe.cancel).not.toHaveBeenCalled();
+      later(1);
+      await cloud.reconcileBilling(failed);
+      expect(await row(id)).toMatchObject({
+        state: "suspended",
+        billingStatus: "canceled",
+        deletionRequestedAt: null,
+      });
+      expect(stripe.voidInvoice).toHaveBeenCalledWith(open.id);
+      expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+      expect(subscriptions.get(order.subscription)?.status).toBe("canceled");
+      await cloud.reconcileBilling(failed);
+      expect(await cloud.show(id)).toMatchObject({ canResubscribe: true, renewalFailed: true });
+      expect((await buy(account)).id).toBe(id);
+      expect(await row(id)).toMatchObject({
+        state: "active",
+        billingGraceUntil: null,
+        billingLapsedAt: null,
+      });
+      expect(await cloud.show(id)).not.toHaveProperty("renewalFailed");
+    },
+  );
+
+  it("starts a full grace period on finding an older overdue row", async () => {
+    const { id, order } = await buy();
+    says(order, "past_due");
+    await database
+      .updateTable("cloudComputers")
+      .set({ billingStatus: "past_due", billingLapsedAt: f.now, state: "suspended" })
+      .where("id", "=", id)
+      .execute();
+    later(10 * 86_400_000);
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      billingGraceUntil: new Date(+f.now + 7 * 86_400_000),
+      billingLapsedAt: null,
+    });
+  });
+
+  it("keeps access through silence at the deadline and a lost cancellation response", async () => {
+    const { id, order, deadline } = await failRenewal();
+    f.now = deadline;
+    stripe.subscription.mockRejectedValueOnce(new Error("No answer"));
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("No answer");
+    expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: deadline });
+    stripe.cancel.mockImplementationOnce(async () => {
+      subscriptions.set(order.subscription, {
+        ...order.details,
+        status: "canceled",
+        latest_invoice: { ...open, status: "void" },
+      });
+      throw new Error("Lost answer");
+    });
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("Lost answer");
+    expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: deadline });
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({ state: "suspended", billingStatus: "canceled" });
+    expect(stripe.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a renewal paid as the deadline passes", async () => {
+    const { id, order, deadline } = await failRenewal();
+    f.now = deadline;
+    stripe.voidInvoice.mockImplementationOnce(async () => {
+      subscriptions.set(order.subscription, {
+        ...order.details,
+        latest_invoice: { ...open, status: "paid" },
+      });
+      return "paid" as const;
+    });
+    await cloud.reconcileBilling(failed);
+    expect(stripe.cancel).not.toHaveBeenCalled();
+    expect(stripe.cancelAtPeriodEnd).not.toHaveBeenCalled();
+    expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: null });
+  });
+
+  it("honors the paid invoice period even when Stripe leaves the subscription paused", async () => {
+    const { id, order } = await failRenewal();
+    const end = Math.floor(+f.now / 1000) + 30 * 86400;
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "paused",
+      status_details: { paused: { subscription: { type: "final_payment_failure" } } },
+      latest_invoice: {
+        ...open,
+        status: "paid",
+        lines: { data: [{ parent: { type: "subscription_item_details" }, period: { end } }] },
+      },
+    });
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      billingGraceUntil: null,
+      billingPaidUntil: new Date(end * 1000),
+    });
+    f.now = new Date(end * 1000);
+    await cloud.reconcileBilling(failed);
+    expect(await cloud.show(id)).toMatchObject({ status: "suspended", canResubscribe: true });
+  });
+
+  it.each(["price", "collection", "manual pause"] as const)(
+    "does not override %s during grace",
+    async (change) => {
+      const { id, order } = await failRenewal();
+      const current = subscriptions.get(order.subscription)!;
+      subscriptions.set(
+        order.subscription,
+        change === "price"
+          ? {
+              ...current,
+              items: {
+                has_more: false,
+                data: [{ quantity: 1, price: { id: "price_other", currency: "usd" } }],
+              },
+            }
+          : change === "collection"
+            ? { ...current, pause_collection: { behavior: "void" } }
+            : { ...current, status: "paused" },
+      );
+      await cloud.reconcileBilling(failed);
+      expect(await row(id)).toMatchObject({ state: "suspended", billingStatus: "inactive" });
+      expect(await cloud.show(id)).not.toHaveProperty("billingGraceUntil");
+      expect(stripe.cancel).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["delete", "move"] as const)("ends billing on %s during grace", async (change) => {
+    const { id, order, account } = await failRenewal();
+    if (change === "delete") await cloud.mutate(id, "delete", account.id);
+    else await leave(id);
+    await cloud.reconcileBilling(failed);
+    expect(stripe.cancel).toHaveBeenCalledWith(order.subscription);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(await row(id)).toMatchObject({
+      state: change === "delete" ? "deleted" : "suspended",
+      billingGraceUntil: null,
+    });
+  });
 
   it("goes on past each one Stripe fails for", async () => {
     const pair = async () => [await buy(), await buy()] as const;

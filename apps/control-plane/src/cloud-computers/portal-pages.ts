@@ -189,8 +189,10 @@ export function renewalNotice(computer?: CloudComputerView): string {
   if (!computer?.renewalFailed) return "";
   const until = computer.billingGraceUntil;
   const detail = until
-    ? `Update your card by ${day(until)} at ${until.slice(11, 16)} UTC to avoid a pause.`
-    : "Your computer is paused. Nothing has been deleted.";
+    ? `Your card may be tried again until ${day(until)} at ${until.slice(11, 16)} UTC. If the renewal is still unpaid then, your subscription will end and your computer will pause. We’ll keep everything.`
+    : computer.canResubscribe
+      ? "Your computer is paused. Nothing has been deleted. There are no more charges for this subscription. Buy again to start a new billing period on the same computer."
+      : "We’re checking your subscription. Check back before making another payment.";
   const actions = until
     ? `<a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a>
     <details class="confirm"><summary class="btn">Cancel subscription</summary>
@@ -246,7 +248,12 @@ export function cloudComputerLandingBody(input: {
   const guest = computer.given === true && input.preview != null;
   const hideAppGuide = guest || (personal && computer.given);
   if (computer.status === "preparing")
-    return cloudComputerSetupBody({ account, computer, refusal: input.refusal });
+    return cloudComputerSetupBody({
+      account,
+      computer,
+      refusal: input.refusal,
+      notice: input.notice,
+    });
   const deleting =
     computer.status === "needs_attention" &&
     computer.reasonCode === "cloud-computer-deletion-pending";
@@ -714,6 +721,7 @@ export function cloudComputerSetupBody(input: {
   /** The website's address, on the page `/` shows: next time it opens Opensteer by itself. */
   readonly portalHost?: string;
   readonly refusal?: CloudComputerRefusal | null;
+  readonly notice?: string | null;
   /** Asks for the first task meanwhile, kept in this tab under `key` until Opensteer opens. */
   readonly firstTask?: { readonly key: string; readonly nonce: string; readonly statePath: string };
 }): string {
@@ -725,7 +733,7 @@ export function cloudComputerSetupBody(input: {
     description: opensHere
       ? "Opensteer opens here when it’s ready."
       : `${cloudWords("cloud.step.machineDetail")} ${cloudWords("cloud.web.preparing.refresh")}`,
-    content: `${renewalNotice(input.computer)}${alert(input.refusal ?? null)}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
+    content: `${renewalNotice(input.computer)}${alert(input.refusal ?? null)}${note(input.notice ?? null)}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
       opensHere
         ? `You can close this tab. Next time, ${input.portalHost} opens it for you.`
         : cloudWords("cloud.preparing.footer"),

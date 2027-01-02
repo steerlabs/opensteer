@@ -171,6 +171,9 @@ export function cloudComputerFixture(
     findCustomers: vi.fn<StripeBilling["findCustomers"]>(async () => []),
     findCheckout: vi.fn<StripeBilling["findCheckout"]>(async () => undefined),
     cancelAtPeriodEnd: vi.fn<StripeBilling["cancelAtPeriodEnd"]>(async () => {}),
+    invoice: vi.fn<StripeBilling["invoice"]>(async () => {
+      throw new Error("Unexpected invoice");
+    }),
     voidInvoice: vi.fn<StripeBilling["voidInvoice"]>(async () => "void" as const),
     voidOpenInvoices: vi.fn<StripeBilling["voidOpenInvoices"]>(async () => {}),
     cancel: vi.fn<StripeBilling["cancel"]>(async (id) => {
@@ -517,6 +520,7 @@ export function cloudComputerFixture(
     stripe.portal.mockClear();
     stripe.cancel.mockClear();
     stripe.cancelAtPeriodEnd.mockClear();
+    stripe.invoice.mockClear();
     stripe.voidInvoice.mockClear();
     stripe.voidOpenInvoices.mockClear();
     stripe.validatePortal.mockReset().mockResolvedValue(undefined);

@@ -109,6 +109,8 @@ export function decodeStripeEvent(raw: Buffer): StripeEvent {
       }
       case "customer.subscription.pending_update_applied":
       case "customer.subscription.pending_update_expired":
+      case "customer.subscription.paused":
+      case "customer.subscription.resumed":
       case "customer.subscription.updated":
       case "customer.subscription.deleted":
         return { ...base, operation: "billing", subscriptionId: objectId.parse(data.object).id };
@@ -214,12 +216,32 @@ const stripeTimestamp = z.number().int().positive().max(253_402_300_799);
 const billingInvoice = z.object({
   id: stripeToken("in").optional(),
   status: z.enum(["draft", "open", "paid", "uncollectible", "void"]),
+  lines: z
+    .object({
+      data: z.array(
+        z.object({
+          parent: z.object({ type: z.string() }).nullish(),
+          period: z.object({ end: stripeTimestamp }),
+        }),
+      ),
+    })
+    .optional(),
   attempt_count: z.number().int().nonnegative(),
   billing_reason: z.string().nullish(),
   last_finalization_error: z.object({}).nullish(),
   hosted_invoice_url: z.url({ protocol: /^https$/u }).nullish(),
 });
 const stripeSubscription = z.object({
+  cancellation_details: z.object({ reason: z.string().nullish() }).nullish(),
+  status_details: z
+    .object({
+      paused: z
+        .object({
+          subscription: z.object({ type: z.string() }).nullish(),
+        })
+        .nullish(),
+    })
+    .nullish(),
   cancel_at: stripeTimestamp.nullish(),
   cancel_at_period_end: z.boolean().optional(),
   pending_update: z
@@ -635,6 +657,13 @@ export class CloudComputerStripe {
       throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
   }
 
+  async invoice(id: string) {
+    const invoice = await this.#request(`invoices/${stripeToken("in").parse(id)}`, billingInvoice);
+    if (invoice.id !== id)
+      throw new ControlPlaneError("unavailable", "Stripe returned another invoice");
+    return invoice;
+  }
+
   /** A refusal can mean the card payment won. Only a final answer settles the race. */
   async voidInvoice(id: string): Promise<"paid" | "void"> {
     const path = `invoices/${stripeToken("in").parse(id)}`;
@@ -733,6 +762,7 @@ export type StripeBilling = Pick<
   | "subscription"
   | "cancel"
   | "cancelAtPeriodEnd"
+  | "invoice"
   | "voidInvoice"
   | "voidOpenInvoices"
   | "findCheckout"

@@ -126,6 +126,7 @@ import {
   subscriptionRenewal,
   type StripeBilling,
   type StripeEvent,
+  type StripeSubscription,
 } from "./stripe.js";
 import type { BillingStatus, CloudComputerTable } from "./tables.js";
 
@@ -1036,7 +1037,7 @@ export class CloudComputerStore {
   }
 
   async #applyStripeEvent(db: Database, event: StripeEvent): Promise<void> {
-    await db.transaction().execute(async (tx) => {
+    const due = await db.transaction().execute(async (tx) => {
       if (
         event.operation !== "ignore" &&
         event.operation !== "billing" &&
@@ -1066,8 +1067,7 @@ export class CloudComputerStore {
       }
       if (event.operation === "ignore") return;
       if (event.operation === "billing") {
-        await this.#refreshSubscription(tx, event.subscriptionId);
-        return;
+        return this.#refreshSubscription(tx, event.subscriptionId);
       }
 
       const { checkout } = event;
@@ -1260,6 +1260,8 @@ export class CloudComputerStore {
             billingStatus: billing,
             billingGraceUntil: null,
             billingLastGraceUntil: null,
+            billingGraceInvoice: null,
+            billingPaidUntil: null,
             billingCancelRequested: false,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
@@ -1345,6 +1347,7 @@ export class CloudComputerStore {
         .set({ status: "completed", timeZone: null, stripeSessionId: checkout.id })
         .executeTakeFirst();
     });
+    if (due) await db.transaction().execute((tx) => this.#refreshSubscription(tx, due));
   }
 
   async #cancelAndRefund(
@@ -1643,7 +1646,11 @@ export class CloudComputerStore {
    * Brings a Cloud Computer's billing up to date with Stripe. A row whose deletion is requested
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
    */
-  async #refreshSubscription(tx: TransactionDb, id: string, ended = false) {
+  async #refreshSubscription(
+    tx: TransactionDb,
+    id: string,
+    ended = false,
+  ): Promise<string | undefined> {
     const candidate = await tx
       .selectFrom("cloudComputers")
       .select(["id", "adoptDeploymentId"])
@@ -1666,12 +1673,25 @@ export class CloudComputerStore {
     // Nobody pays for a computer Opensteer left. The row says so already.
     if (row.leftAt && !row.deletionRequestedAt) {
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
+      if (row.billingGraceUntil) {
+        await this.#options.stripe.voidOpenInvoices(id);
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", row.id)
+          .set({
+            billingGraceUntil: null,
+            billingGraceInvoice: null,
+            billingCancelRequested: false,
+          })
+          .execute();
+      }
       return;
     }
     if (row.deletionRequestedAt) {
       if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
         throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
+      if (row.billingGraceUntil) await this.#options.stripe.voidOpenInvoices(id);
       const now = this.#now();
       if (row.adoptDeploymentId) await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
       await tx
@@ -1681,6 +1701,9 @@ export class CloudComputerStore {
           ...transition(row, "deleted", now, this.#stableMs),
           ...clearBootToken,
           billingStatus: "canceled",
+          billingGraceUntil: null,
+          billingGraceInvoice: null,
+          billingCancelRequested: false,
           renewsAt: null,
           deletedAt: now,
           timeZone: null,
@@ -1693,45 +1716,61 @@ export class CloudComputerStore {
     }
     const now = this.#now();
     const matches = matchesPrice(subscription, row.stripePriceId, row.billingCurrency);
-    // The access checks (including Home leases and browser grants) all use billingStatus.
-    // Keep that entitlement active only for a renewal of the same, already active subscription.
-    // A first checkout that was never current must not acquire access on the next pass.
-    const overdue =
-      !row.billingCancelRequested &&
-      billing === "past_due" &&
-      matches &&
-      !subscription.pause_collection;
-    const billingGraceUntil = overdue
-      ? (row.billingGraceUntil ??
-        (row.billingStatus === "active"
-          ? await this.billing.graceUntil(tx, "computer", now)
-          : null))
-      : null;
-    let status =
-      billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
-        ? "active"
-        : billing === "active" && !matches
-          ? "inactive"
-          : billing;
-    if (row.billingCancelRequested) {
-      const invoice = subscription.latest_invoice;
-      const stripe = this.#options.stripe;
-      const paid =
-        (billing === "active" && invoice?.status === "paid") ||
-        (invoice?.status === "open" &&
-          invoice.id &&
-          (await stripe.voidInvoice(invoice.id)) === "paid");
-      if (paid) {
-        if (!subscription.cancel_at_period_end) await stripe.cancelAtPeriodEnd(id);
-        status = matches && !subscription.pause_collection ? "active" : "inactive";
-      } else {
-        if (billing !== "canceled") await stripe.cancel(id);
-        await stripe.voidOpenInvoices(id);
-        status = "canceled";
-      }
+    const pause = subscription.status_details?.paused?.subscription?.type;
+    const failed =
+      billing === "past_due" ||
+      billing === "unpaid" ||
+      (billing === "canceled" && subscription.cancellation_details?.reason === "payment_failed") ||
+      (subscription.status === "paused" &&
+        (pause === "first_payment_failure" || pause === "final_payment_failure"));
+    const samePlan = matches && !subscription.pause_collection;
+    // A void can itself make a subscription active. After a lost answer finish the
+    // cancellation instead of treating that change as a successful payment.
+    const voided = row.billingGraceUntil && subscription.latest_invoice?.status === "void";
+    const eligible =
+      row.billingStatus === "active" ||
+      row.billingStatus === "past_due" ||
+      row.billingStatus === "unpaid" ||
+      row.billingGraceUntil;
+    const deadline =
+      (failed || voided) && eligible && !row.billingPaidUntil
+        ? (row.billingGraceUntil ?? (await this.billing.graceUntil(tx, "computer", now)))
+        : null;
+    const invoiceId =
+      row.billingGraceInvoice ??
+      (subscription.latest_invoice?.status === "open" ? subscription.latest_invoice.id : null) ??
+      null;
+    let status: BillingStatus = samePlan || billing === "canceled" ? billing : "inactive";
+    let billingPaidUntil = row.billingPaidUntil;
+    let billingGraceUntil = deadline;
+    // Even with zero grace, commit the invoice and deadline before the first write
+    // to Stripe. The caller runs the second pass immediately after commit.
+    const due = deadline && deadline <= now && !row.billingGraceUntil;
+    const paidWhileStopped =
+      failed &&
+      subscription.latest_invoice?.status === "paid" &&
+      subscription.latest_invoice.billing_reason === "subscription_cycle";
+    if (billingPaidUntil) {
+      status = billingPaidUntil > now ? (samePlan ? "active" : "inactive") : "canceled";
+    } else if (
+      row.billingCancelRequested ||
+      paidWhileStopped ||
+      (deadline && deadline <= now && !due) ||
+      (row.billingGraceUntil && !deadline && billing === "canceled")
+    ) {
+      const result = await this.#finishRenewal(row, subscription, invoiceId, now);
+      status = result.status === "active" && !samePlan ? "inactive" : result.status;
+      billingPaidUntil = result.paidUntil;
+      billingGraceUntil = null;
+    } else if (deadline) {
+      status = samePlan ? "active" : "inactive";
     }
+    const billingLastGraceUntil =
+      billingGraceUntil ??
+      (row.billingCancelRequested && status === "active" ? null : row.billingLastGraceUntil);
+    const billingGraceInvoice = billingGraceUntil ? invoiceId : null;
     const renewsAt =
-      billingGraceUntil || row.billingCancelRequested
+      billingGraceUntil || billingPaidUntil || row.billingCancelRequested
         ? null
         : subscriptionRenewal(subscription, status);
     const nextState = desiredState(row, status);
@@ -1748,6 +1787,8 @@ export class CloudComputerStore {
           : (row.billingLapsedAt ?? now);
     if (
       !row.billingCancelRequested &&
+      billingPaidUntil?.getTime() === row.billingPaidUntil?.getTime() &&
+      billingGraceInvoice === row.billingGraceInvoice &&
       status === row.billingStatus &&
       billingGraceUntil?.getTime() === row.billingGraceUntil?.getTime() &&
       renewsAt?.getTime() === row.renewsAt?.getTime() &&
@@ -1760,9 +1801,9 @@ export class CloudComputerStore {
       .set({
         billingStatus: status,
         billingGraceUntil,
-        billingLastGraceUntil:
-          billingGraceUntil ??
-          (row.billingCancelRequested && status === "active" ? null : row.billingLastGraceUntil),
+        billingLastGraceUntil,
+        billingGraceInvoice,
+        billingPaidUntil,
         billingCancelRequested: false,
         billingLapsedAt,
         renewsAt,
@@ -1770,6 +1811,59 @@ export class CloudComputerStore {
         updatedAt: now,
       })
       .executeTakeFirst();
+    return due ? id : undefined;
+  }
+
+  /** Under the same lock as the Stripe read. A payment may beat the void even if
+   * Stripe hasn't delivered the paid event, or has already stopped the subscription. */
+  async #finishRenewal(
+    row: Computer,
+    subscription: StripeSubscription,
+    invoiceId: string | null,
+    now: Date,
+  ): Promise<{ status: BillingStatus; paidUntil: Date | null }> {
+    const stripe = this.#options.stripe;
+    const id = subscription.id;
+    let invoice =
+      invoiceId && invoiceId !== subscription.latest_invoice?.id
+        ? await stripe.invoice(invoiceId)
+        : subscription.latest_invoice;
+    if (invoice?.status === "open" || invoice?.status === "uncollectible") {
+      if (!invoice.id) throw new ControlPlaneError("unavailable", "Missing renewal invoice ID");
+      if ((await stripe.voidInvoice(invoice.id)) === "paid") {
+        const paidId = invoice.id;
+        subscription = await this.#storedSubscription(row);
+        invoice =
+          subscription.latest_invoice?.id === paidId
+            ? subscription.latest_invoice
+            : await stripe.invoice(paidId);
+        if (invoice.status !== "paid")
+          throw new ControlPlaneError("unavailable", "Waiting for renewal payment confirmation");
+      }
+    }
+    let paidUntil: Date | null = null;
+    if (
+      invoice?.status === "paid" &&
+      (subscription.status === "active" ||
+        invoice.id === invoiceId ||
+        invoice.billing_reason === "subscription_cycle")
+    ) {
+      if (subscription.status === "active") {
+        if (row.billingCancelRequested && !subscription.cancel_at_period_end)
+          await stripe.cancelAtPeriodEnd(id);
+        return { status: "active", paidUntil: null };
+      }
+      // A payment-failure pause can shorten the subscription item to the pause
+      // time. The paid invoice line still identifies the period that was bought.
+      const end =
+        invoice.lines?.data.find((line) => line.parent?.type === "subscription_item_details")
+          ?.period.end ?? subscription.items.data[0]?.current_period_end;
+      if (!end) throw new ControlPlaneError("unavailable", "Missing paid renewal period");
+      paidUntil = new Date(end * 1000);
+    }
+    if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
+    await stripe.voidOpenInvoices(id);
+    return { status: paidUntil && paidUntil > now ? "active" : "canceled", paidUntil };
   }
 
   async reconcileBilling(
@@ -1984,9 +2078,12 @@ export class CloudComputerStore {
       .where("deletionRequestedAt", "is", null)
       .execute();
     for (const row of rows)
-      await run(() =>
-        db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
-      );
+      await run(async () => {
+        const due = await db
+          .transaction()
+          .execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId));
+        if (due) await db.transaction().execute((tx) => this.#refreshSubscription(tx, due));
+      });
     await run(() => this.browserOnly.sweep(db));
     await run(() => this.browserOnly.sweepSignup(db));
     await run(() => this.browserOnly.promote(db));
