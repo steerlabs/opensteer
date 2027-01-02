@@ -275,6 +275,7 @@ const fixtureSchemaMigrations = new Set<string>([
   agentAccessNoticesMigrationName,
   keptServicesMigrationName,
   agentBrowserMigrationName,
+  "0277_home_recovery",
 ]);
 
 export async function initializePluginHistory(
