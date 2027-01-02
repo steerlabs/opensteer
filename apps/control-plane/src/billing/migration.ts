@@ -11,6 +11,7 @@ BEGIN
   IF to_regclass('public.billing_settings') IS NOT NULL THEN RETURN; END IF;
   ALTER TABLE public.cloud_computers ADD COLUMN IF NOT EXISTS billing_grace_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_grace_invoice text,
+    ADD COLUMN IF NOT EXISTS billing_refund_invoice text,
     ADD COLUMN IF NOT EXISTS billing_paid_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_last_grace_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_cancel_requested boolean NOT NULL DEFAULT false;

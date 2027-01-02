@@ -162,6 +162,7 @@ export function cloudComputerFixture(
       url: null,
       payment: undefined,
     })),
+    refundInvoice: vi.fn<StripeBilling["refundInvoice"]>(async () => true),
     refundCheckout: vi.fn<StripeBilling["refundCheckout"]>(async () => true),
     deleteIdleCustomer: vi.fn<StripeBilling["deleteIdleCustomer"]>(async () => true),
     createCustomer: vi.fn<StripeBilling["createCustomer"]>(async ({ accountId }) =>
@@ -525,6 +526,7 @@ export function cloudComputerFixture(
     stripe.voidOpenInvoices.mockClear();
     stripe.validatePortal.mockReset().mockResolvedValue(undefined);
     stripe.expireCheckout.mockClear();
+    stripe.refundInvoice.mockReset().mockResolvedValue(true);
     stripe.refundCheckout.mockReset().mockResolvedValue(true);
     stripe.deleteIdleCustomer.mockReset().mockResolvedValue(true);
     billingAttention.mockClear();

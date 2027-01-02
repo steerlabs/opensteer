@@ -359,6 +359,28 @@ integration("the billing pass", () => {
     });
   });
 
+  it("refunds a failed invoice paid during an operator suspension, even after release", async () => {
+    const { id, order } = await failRenewal();
+    await cloud.mutate(id, "operator-suspend");
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      latest_invoice: { ...open, status: "paid" },
+    });
+    stripe.refundInvoice.mockResolvedValueOnce(false);
+    await cloud.reconcileBilling(failed);
+    expect(stripe.refundInvoice).toHaveBeenCalledExactlyOnceWith(open.id);
+    expect(await row(id)).toMatchObject({
+      billingRefundInvoice: open.id,
+      state: "suspended",
+      billingStatus: "canceled",
+    });
+    await cloud.mutate(id, "operator-unsuspend");
+    await cloud.reconcileBilling(failed);
+    await cloud.reconcileBilling(failed);
+    expect(stripe.refundInvoice).toHaveBeenCalledTimes(2);
+    expect(await row(id)).toMatchObject({ billingRefundInvoice: null, state: "suspended" });
+  });
+
   it("resumes an owner-suspended computer only when the owner buys again", async () => {
     const { id, account, deadline } = await failRenewal();
     await cloud.mutate(id, "suspend", account.id);

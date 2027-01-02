@@ -1775,9 +1775,13 @@ export class CloudComputerStore {
     // to Stripe. The caller runs the second pass immediately after commit.
     const due = deadline && deadline <= now && !row.billingGraceUntil;
     const paidWhileStopped =
-      failed &&
+      eligible &&
       subscription.latest_invoice?.status === "paid" &&
-      subscription.latest_invoice.billing_reason === "subscription_cycle";
+      ((failed && subscription.latest_invoice.billing_reason === "subscription_cycle") ||
+        (row.operatorSuspension &&
+          row.billingGraceInvoice &&
+          row.billingGraceInvoice === subscription.latest_invoice.id));
+    let billingRefundInvoice = row.billingRefundInvoice;
     if (billingPaidUntil) {
       status = billingPaidUntil > now ? (samePlan ? "active" : "inactive") : "canceled";
     } else if (
@@ -1789,6 +1793,11 @@ export class CloudComputerStore {
       const result = await this.#finishRenewal(row, subscription, invoiceId, now);
       status = result.status === "active" && !samePlan ? "inactive" : result.status;
       billingPaidUntil = result.paidUntil;
+      if (result.refund) {
+        if (billingRefundInvoice && billingRefundInvoice !== result.refund)
+          throw new ControlPlaneError("unavailable", "An earlier renewal refund is still pending");
+        billingRefundInvoice = result.refund;
+      }
       billingGraceUntil = null;
     } else if (deadline) {
       status = samePlan ? "active" : "inactive";
@@ -1840,6 +1849,7 @@ export class CloudComputerStore {
         billingLastGraceUntil,
         billingGraceInvoice,
         billingPaidUntil,
+        billingRefundInvoice,
         billingCancelRequested: false,
         billingLapsedAt,
         renewsAt,
@@ -1857,7 +1867,7 @@ export class CloudComputerStore {
     subscription: StripeSubscription,
     invoiceId: string | null,
     now: Date,
-  ): Promise<{ status: BillingStatus; paidUntil: Date | null }> {
+  ): Promise<{ status: BillingStatus; paidUntil: Date | null; refund?: string }> {
     const stripe = this.#options.stripe;
     const id = subscription.id;
     let invoice =
@@ -1884,6 +1894,13 @@ export class CloudComputerStore {
         invoice.id === invoiceId ||
         invoice.billing_reason === "subscription_cycle")
     ) {
+      // Only the invoice known to have failed can be a late retry. An older
+      // successful payment on the subscription must never be refunded here.
+      if (row.operatorSuspension && invoice.id && invoice.id === row.billingGraceInvoice) {
+        if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
+        await stripe.voidOpenInvoices(id);
+        return { status: "canceled", paidUntil: null, refund: invoice.id };
+      }
       if (subscription.status === "active") {
         if (row.billingCancelRequested && !subscription.cancel_at_period_end)
           await stripe.cancelAtPeriodEnd(id);
@@ -2120,6 +2137,26 @@ export class CloudComputerStore {
           .execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId));
         if (due) await db.transaction().execute((tx) => this.#refreshSubscription(tx, due));
       });
+    // Refund after committing the cancellation. Lifting a suspension or losing
+    // the response cannot lose this invoice. Stripe checks prior refunds by payment.
+    const refunds = await db
+      .selectFrom("cloudComputers")
+      .select(["id", "billingRefundInvoice"])
+      .where("billingRefundInvoice", "is not", null)
+      .execute();
+    for (const { id, billingRefundInvoice: invoice } of refunds) {
+      if (!invoice) continue;
+      await run(async () => {
+        if (await this.#options.stripe.refundInvoice(invoice)) {
+          await db
+            .updateTable("cloudComputers")
+            .set({ billingRefundInvoice: null })
+            .where("id", "=", id)
+            .where("billingRefundInvoice", "=", invoice)
+            .execute();
+        }
+      });
+    }
     await run(() => this.browserOnly.sweep(db));
     await run(() => this.browserOnly.sweepSignup(db));
     await run(() => this.browserOnly.promote(db));
