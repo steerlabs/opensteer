@@ -308,6 +308,16 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       stripePriceId: computer.priceId,
       plan: { name: computer.name, currency: "usd", amountMinor: 2900 },
     });
+    expect(
+      loadCloudComputerConfig({
+        ...onlyList,
+        OPENSTEER_CLOUD_COMPUTER_SALES: "open",
+        OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: JSON.stringify({
+          ...listed,
+          plans: [{ ...computer, onSale: false }],
+        }),
+      }),
+    ).toMatchObject({ sales: "open", stripePriceId: computer.priceId });
     for (const [key, value] of Object.entries({
       STRIPE_PRICE_ID: "price_other",
       PLAN_NAME: "Other",

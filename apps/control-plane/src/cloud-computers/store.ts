@@ -273,10 +273,12 @@ export class CloudComputerStore {
     this.planChanges = new PlanChanges(database, {
       stripe: options.stripe,
       now: this.#now,
-      offers: async () =>
-        this.plansSupported && this.#offerValid && !(await this.billing.salesStopped("computer"))
+      offers: async (db) =>
+        this.plansSupported &&
+        this.#offerValid &&
+        !(await this.billing.salesStopped("computer", db))
           ? this.billing.confirmedComputers()
-          : [],
+          : null,
       lock: lockedComputer,
       apply: (tx, id, plan) => this.#applyPlan(tx, id, plan),
       attention: (message) => this.#billingAttention(message),
@@ -344,7 +346,7 @@ export class CloudComputerStore {
   async #purchaseOf(accountId: ControlPlaneAccountId) {
     return this.#db
       .selectFrom("cloudComputers")
-      .select(["stripePriceId", "computerPlan", "personalLinux", "billingStatus", "id"])
+      .select(["stripePriceId", "computerPlan", "nextPlan", "personalLinux", "billingStatus"])
       .where("accountId", "=", accountId)
       .where("browserOnly", "=", false)
       .where("tombstonedAt", "is", null)
@@ -353,7 +355,10 @@ export class CloudComputerStore {
 
   async planFor(accountId: ControlPlaneAccountId) {
     const row = await this.#purchaseOf(accountId);
-    const plan = row?.computerPlan ?? this.#computers.find((p) => p.priceId === row?.stripePriceId);
+    const plan =
+      row?.nextPlan?.plan ??
+      row?.computerPlan ??
+      this.#computers.find((p) => p.priceId === row?.stripePriceId);
     return plan
       ? { ...publicPrice(plan), ...(row?.personalLinux ? { personalLinux: true as const } : {}) }
       : this.plan;
@@ -366,7 +371,8 @@ export class CloudComputerStore {
     if (accountId && this.#computers.length) {
       const row = await this.#purchaseOf(accountId);
       const old = this.#computers.find((p) => !p.onSale && p.priceId === row?.stripePriceId);
-      if (old && row?.billingStatus === "canceled") plans.unshift(row.computerPlan ?? old);
+      if (old && row?.billingStatus === "canceled")
+        plans.unshift(row.nextPlan?.plan ?? row.computerPlan ?? old);
     }
     return computerOffers(plans, tax);
   }
@@ -646,7 +652,7 @@ export class CloudComputerStore {
   }
 
   async checkOffer(): Promise<void> {
-    // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
+    // Check the entire catalog. One mismatched price must not hide the others.
     let planError: unknown;
     await this.billing.checkPlans().catch((error: unknown) => {
       planError = error;
@@ -1790,7 +1796,7 @@ export class CloudComputerStore {
       this.#computers.some((plan) => matchesPrice(subscription, plan.priceId, plan.currency));
     if (!matches && (billing === "active" || billing === "past_due")) {
       this.#billingAttention(
-        "Unexpected Stripe subscription price. Keeping the current computer plan.",
+        `Unexpected Stripe subscription price for ${row.id}. Keeping the current computer plan.`,
       );
       return;
     }

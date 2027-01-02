@@ -236,6 +236,7 @@ const billingInvoice = z.object({
 });
 const stripeSubscription = z.object({
   collection_method: z.string().optional(),
+  automatic_tax: z.object({ enabled: z.boolean() }).optional(),
   cancel_at: stripeTimestamp.nullish(),
   cancel_at_period_end: z.boolean().optional(),
   pending_update: z
@@ -382,6 +383,7 @@ export class CloudComputerStripe {
     price: string;
     date: number;
     currency: string;
+    automaticTax?: boolean;
   }) {
     const invoice = await this.#request(
       "invoices/create_preview",
@@ -392,6 +394,7 @@ export class CloudComputerStripe {
       }),
       {
         subscription: subscriptionId.parse(input.subscription),
+        ...(input.automaticTax ? { "automatic_tax[enabled]": "true" } : {}),
         "subscription_details[items][0][id]": stripeToken("si").parse(input.item),
         "subscription_details[items][0][price]": stripeToken("price").parse(input.price),
         "subscription_details[items][0][quantity]": "1",

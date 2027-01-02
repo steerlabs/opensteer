@@ -683,3 +683,77 @@ it("makes, finds and looks up an Account's customer, and asks for tax where it i
     provider.mockRestore();
   }
 });
+
+it("previews the same item and instant and sends only pending-update fields for an upgrade", async () => {
+  const stripe = new CloudComputerStripe({
+    key,
+    returnUrl: new URL("https://account.example.test"),
+  });
+  const input = { subscription: "sub_1", item: "si_1", price: "price_2", date: timestamp };
+  const preview = (proration: boolean) =>
+    Response.json({
+      currency: "usd",
+      amount_due: 600,
+      lines: {
+        has_more: false,
+        data: [
+          {
+            pricing: { price_details: { price: input.price } },
+            period: { start: timestamp, end: timestamp + 600 },
+            parent: { subscription_item_details: { proration } },
+          },
+        ],
+      },
+    });
+  const provider = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(preview(true))
+    .mockResolvedValueOnce(preview(false))
+    .mockImplementation(async () =>
+      Response.json({ id: input.item, subscription: input.subscription }),
+    );
+  try {
+    await expect(stripe.previewPlan({ ...input, currency: "usd" })).resolves.toBe(600);
+    await expect(stripe.previewPlan({ ...input, currency: "usd" })).rejects.toThrow("amount");
+    await stripe.changePlan({ ...input, key: "up" });
+    await stripe.changePlan({ ...input, key: "down", price: "price_1", date: null });
+    const requests = provider.mock.calls.map(([url, init]) => ({
+      path: new URL(String(url)).pathname,
+      fields: Object.fromEntries(new URLSearchParams(String(init?.body))),
+      idempotency: new Headers(init?.headers).get("idempotency-key"),
+      version: new Headers(init?.headers).get("stripe-version"),
+    }));
+    expect(requests[0]).toEqual({
+      path: "/v1/invoices/create_preview",
+      idempotency: null,
+      version: "2026-11-18.endive",
+      fields: {
+        subscription: "sub_1",
+        "subscription_details[items][0][id]": "si_1",
+        "subscription_details[items][0][price]": "price_2",
+        "subscription_details[items][0][quantity]": "1",
+        "subscription_details[proration_date]": String(timestamp),
+        "subscription_details[proration_behavior]": "always_invoice",
+      },
+    });
+    expect(requests[2]).toEqual({
+      path: "/v1/subscription_items/si_1",
+      idempotency: "computer-plan:up",
+      version: "2026-11-18.endive",
+      fields: {
+        price: "price_2",
+        quantity: "1",
+        proration_date: String(timestamp),
+        payment_behavior: "pending_if_incomplete",
+        proration_behavior: "always_invoice",
+      },
+    });
+    expect(requests[3]?.fields).toEqual({
+      price: "price_1",
+      quantity: "1",
+      proration_behavior: "none",
+    });
+  } finally {
+    provider.mockRestore();
+  }
+});

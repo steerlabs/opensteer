@@ -427,6 +427,71 @@ integration("Cloud Computer website pages", () => {
     expect((await page("/account", person)).body).not.toContain("renewal payment failed");
   });
 
+  it("shows no checkout link without both plan methods", async () => {
+    const person = await signIn();
+    const provider = cloud.workspaces!;
+    const usage = provider.computerUsage!;
+    delete provider.computerUsage;
+    try {
+      const landing = await page("/cloud-computer", person);
+      expect(landing.body).toContain(escapeHtml(cloudWords("cloud.notForSaleDetail")));
+      expect(landing.body).not.toContain('href="/cloud-computer/checkout"');
+      const sent = await post("/cloud-computer/checkout", person, { requestId: randomUUID() });
+      expect(sent.headers.get("location")).toBe("/cloud-computer");
+      expect(stripe.checkout).not.toHaveBeenCalled();
+    } finally {
+      provider.computerUsage = usage;
+    }
+  });
+
+  it("shows the new catalog after a changed price and sends only a reviewed choice to Stripe", async () => {
+    const person = await signIn();
+    const path = "/cloud-computer/checkout";
+    const plans: import("../billing/plans.js").BillingPlan[] = offer.billing.plans;
+    const first = {
+      product: "computer",
+      id: "first",
+      name: "First",
+      priceId: "price_1",
+      amountMinor: 1200,
+      currency: "usd",
+      interval: "month",
+      onSale: true,
+      includes: { memoryGiB: 8, diskGb: 60, sandboxCpuSeconds: 3600, aloneSeconds: 7200 },
+    } as const;
+    plans.push(first, {
+      ...first,
+      id: "second",
+      name: "Second",
+      priceId: "price_2",
+      amountMinor: 2900,
+    });
+    try {
+      await cloud.checkOffer();
+      const form = await page(path, person);
+      expect(form.body).toContain('name="plan" value="second"');
+      expect(form.body).toContain("$29.00");
+      const choose = (body: string) =>
+        post(path, person, {
+          requestId: /name="requestId" value="([^"]+)"/u.exec(body)![1]!,
+          version: /name="version" value="([^"]+)"/u.exec(body)![1]!,
+          plan: "second",
+        });
+      plans[1] = { ...first, id: "second", name: "Second", priceId: "price_replaced" };
+      await cloud.checkOffer();
+      const changed = await choose(form.body);
+      expect(changed.status).toBe(409);
+      expect(changed.body).not.toContain("$29.00");
+      expect(changed.body).toContain("$12.00");
+      expect(stripe.checkout).not.toHaveBeenCalled();
+      expect((await choose(changed.body)).headers.get("location")).toBe(checkoutUrl);
+      expect(stripe.checkout.mock.calls[0]?.[0].priceId).toBe("price_replaced");
+    } finally {
+      plans.length = 0;
+      await cloud.checkOffer();
+    }
+  });
+
   it("buys with one explicit click, returns from Stripe to these pages, and follows setup", async () => {
     const person = await signIn();
     const offer = await page("/cloud-computer", person);

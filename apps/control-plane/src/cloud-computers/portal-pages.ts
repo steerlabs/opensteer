@@ -391,8 +391,8 @@ export function cloudComputerLandingBody(input: {
                 )
               : cloudWords("cloud.given"),
           )
-        : `<h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2><p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
-    ${changesFor(computer.id, state.plans)}
+        : `<h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>${state.plans ? changesFor(computer.id, state.plans) : `<p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}</p>`}
+    ${computer.renewsAt && !state.plans?.next ? note(cloudWords("cloud.renews", { date: day(computer.renewsAt) })) : ""}
     ${computer.renewalFailed ? "" : `<a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>`}`
     }
     <div class="stack">${power}</div>`,

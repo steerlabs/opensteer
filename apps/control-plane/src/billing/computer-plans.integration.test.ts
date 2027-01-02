@@ -436,6 +436,44 @@ integration("computer plans", () => {
     expect(await c.row()).toMatchObject({ computerPlan: second, nextPlan: { at: c.end + 86400 } });
   });
 
+  it("does not grant a larger plan for a renewal paid at the smaller price during an undo", async () => {
+    const c = await changing();
+    await c.change();
+    await c.change(first.id);
+    expect((await f.cloud.planFor(c.account.id)).amountMinor).toBe(first.amountMinor);
+    f.stripe.changePlan.mockImplementationOnce(async () => {
+      f.now = new Date(c.end * 1000);
+      c.set({
+        items: c.price(second.priceId, c.end, c.end + 86400),
+        latest_invoice: c.invoice(first.priceId, c.end, c.end + 86400),
+      });
+    });
+    await c.change(second.id);
+    expect(await c.row()).toMatchObject({
+      computerPlan: first,
+      nextPlan: { plan: second, at: c.end + 86400 },
+    });
+    f.now = new Date((c.end + 86400) * 1000);
+    await pass();
+    expect((await c.row()).computerPlan).toEqual(first);
+    c.set({
+      items: c.price(second.priceId, c.end + 86400, c.end + 172800),
+      latest_invoice: c.invoice(second.priceId, c.end + 86400, c.end + 172800),
+    });
+    await pass();
+    expect((await c.row()).computerPlan).toEqual(second);
+  });
+
+  it("keeps a paid change pending if the workspace write rolls back", async () => {
+    const c = await changing();
+    setComputerPlan.mockResolvedValueOnce(false);
+    await expect(c.change()).rejects.toThrow("plan");
+    expect((await c.row()).computerPlan).toEqual(first);
+    await pass();
+    expect((await c.row()).computerPlan).toEqual(second);
+    expect(f.stripe.changePlan).toHaveBeenCalledTimes(1);
+  });
+
   it("checks cancellation, pause, grace and deletion before taking payment", async () => {
     const c = await changing();
     const quote = await c.quote();

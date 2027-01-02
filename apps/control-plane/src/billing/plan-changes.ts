@@ -30,6 +30,7 @@ export interface PlanChange {
   date: number;
   end: number;
   due: number;
+  automaticTax: boolean;
   stage: "quoted" | "sending" | "pending";
   retryAt: number;
   pay?: string;
@@ -105,7 +106,7 @@ function samePurchase(a: Computer, b: Computer) {
 interface Options {
   stripe: StripeBilling;
   now: () => Date;
-  offers: () => Promise<ComputerOffer[]>;
+  offers: (db: Db) => Promise<ComputerOffer[] | null>;
   lock: (tx: Tx, id: CloudComputerId) => Promise<Computer>;
   apply: (tx: Tx, id: CloudComputerId, plan: ComputerOffer) => Promise<void>;
   attention: (message: string) => void;
@@ -144,12 +145,13 @@ export class PlanChanges {
     return sub;
   }
 
-  async #targets(row: Computer) {
+  async #targets(row: Computer, db = this.#db) {
     const current = row.computerPlan;
     const stripe = this.#options.stripe;
     if (!current || !active(row) || !stripe.previewPlan || !stripe.changePlan) return [];
-    const offers = await this.#options.offers();
-    if (row.nextPlan) return offers.length ? [current] : [];
+    const offers = await this.#options.offers(db);
+    if (!offers) return [];
+    if (row.nextPlan) return [current];
     return offers.filter(
       (p) =>
         p.interval === current.interval &&
@@ -168,7 +170,7 @@ export class PlanChanges {
       .executeTakeFirst();
     if (!row?.computerPlan || row.deletionRequestedAt || row.tombstonedAt) return;
     const change = row.planChange;
-    const waiting = change && change.stage !== "quoted" ? change : null;
+    const waiting = active(row) && change && change.stage !== "quoted" ? change : null;
     return {
       current: row.computerPlan,
       next: row.nextPlan,
@@ -187,6 +189,7 @@ export class PlanChanges {
       price: change.target.priceId,
       currency: row.billingCurrency,
       date: change.date,
+      automaticTax: change.automaticTax,
     });
   }
 
@@ -198,7 +201,7 @@ export class PlanChanges {
     const sub = await this.#subscription(row);
     const date = this.#now();
     const period = eligible(row, sub, date);
-    if (!period) throw unavailable();
+    if (!period || row.renewsAt?.getTime() !== period.end * 1000) throw unavailable();
     const change: PlanChange = {
       ...period,
       date,
@@ -206,6 +209,7 @@ export class PlanChanges {
       target,
       from: row.stripePriceId,
       due: 0,
+      automaticTax: sub.automatic_tax?.enabled ?? false,
       stage: "quoted",
       retryAt: 0,
       kind: row.nextPlan
@@ -236,7 +240,7 @@ export class PlanChanges {
   async #send(db: Db, row: Computer, change: PlanChange) {
     const stripe = this.#options.stripe;
     if (!stripe.changePlan) throw unavailable();
-    const current = (await this.#targets(row)).find(
+    const current = (await this.#targets(row, db)).find(
       (p) => offerVersion(p) === offerVersion(change.target),
     );
     if (
@@ -245,10 +249,12 @@ export class PlanChanges {
       (await this.#amount(row, change)) !== change.due
     )
       throw refresh();
+    if (change.kind === "restore") await stripe.validateOffer(current.priceId, current);
     const sub = await this.#subscription(row);
     const period = eligible(row, sub, this.#now());
     if (
       !period ||
+      (sub.automatic_tax?.enabled ?? false) !== change.automaticTax ||
       period.item !== change.item ||
       period.end !== change.end ||
       period.invoice !== change.invoice ||
@@ -262,6 +268,7 @@ export class PlanChanges {
       if (
         !samePurchase(row, held) ||
         !active(held) ||
+        held.renewsAt?.getTime() !== change.end * 1000 ||
         now >= change.date + lifetime ||
         now + beforeRenewal >= change.end
       )
@@ -354,6 +361,30 @@ export class PlanChanges {
             );
           await apply(target);
         } else if (change.kind === "restore") {
+          // Stripe might have renewed at the lower price just before the restore.
+          // Keep exactly that paid period small, then require a paid renewal at the larger price.
+          if (
+            held.nextPlan &&
+            item.current_period_end &&
+            item.current_period_end > change.end &&
+            invoice?.lines?.data.some(
+              (line) =>
+                line.pricing?.price_details?.price === change.from &&
+                line.period.end === item.current_period_end,
+            )
+          ) {
+            const smaller = held.nextPlan.plan;
+            if (held.workspaceAllocated) await this.#options.apply(tx, row.id, smaller);
+            await write
+              .set({
+                computerPlan: JSON.stringify(smaller),
+                stripePriceId: target.priceId,
+                nextPlan: JSON.stringify({ plan: target, at: item.current_period_end }),
+                planChange: null,
+              })
+              .execute();
+            return;
+          }
           await write
             .set({ stripePriceId: target.priceId, nextPlan: null, planChange: null })
             .execute();
@@ -381,6 +412,16 @@ export class PlanChanges {
         return;
       }
       if (row.nextPlan && matches(row.nextPlan.plan) && now >= row.nextPlan.at) {
+        if (
+          row.nextPlan.plan.amountMinor > held.computerPlan!.amountMinor &&
+          (invoice?.status !== "paid" ||
+            !invoice.lines?.data.some(
+              (line) =>
+                line.pricing?.price_details?.price === row.nextPlan!.plan.priceId &&
+                line.period.start >= row.nextPlan!.at,
+            ))
+        )
+          return;
         await apply(row.nextPlan.plan);
         return;
       }
@@ -389,7 +430,12 @@ export class PlanChanges {
         const pay =
           invoice?.status === "open" &&
           invoice.billing_reason === "subscription_update" &&
-          invoice.id !== change.invoice
+          invoice.id !== change.invoice &&
+          invoice.amount_due === change.due &&
+          invoice.currency === change.target.currency &&
+          invoice.lines?.data.some(
+            (line) => line.pricing?.price_details?.price === change.target.priceId,
+          )
             ? invoice.hosted_invoice_url
             : null;
         await write
