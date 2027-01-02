@@ -35,3 +35,52 @@ export function listPlans(offers: ComputerOffers, choose: boolean) {
   return `${choose ? `<input type="hidden" name="version" value="${offers.version}">` : ""}${rows}
     <p class="fine">${offers.tax === "added" ? "Tax is added at checkout. " : offers.tax === "included" ? "Tax included. " : ""}Use your computer as long as you like. After its time alone runs out, it sleeps when you leave. Sandboxes can pause when their time runs out. There are no extra usage charges.</p>`;
 }
+
+export const changePlanPath = "/cloud-computer/plan";
+const when = (seconds: number) => new Date(seconds * 1000).toUTCString();
+const effects =
+  '<p class="fine">Hours count as soon as the plan starts. Changes to size and disk take effect the next time you start from power-off. Waking from sleep doesn’t change the size. The disk never shrinks.</p>';
+
+export function changesFor(
+  id: string,
+  view: Awaited<ReturnType<import("./plan-changes.js").PlanChanges["view"]>>,
+) {
+  if (!view) return "";
+  const { current, waiting, next, targets } = view;
+  const pending = waiting
+    ? `<p class="lead">Your change to ${escapeHtml(waiting.target.name)} is waiting for confirmation. Your current plan stays in place until then.</p>
+    ${waiting.pay ? `<a class="btn btn--primary" rel="noreferrer" href="${escapeHtml(waiting.pay)}">Complete payment with Stripe</a>` : ""}`
+    : "";
+  const later = next
+    ? `<p class="lead">Your next plan starts on ${when(next.at)}.</p><p class="lead">${description(next.plan)}</p>`
+    : "";
+  const choices = targets
+    .map(
+      (plan) => `<form method="post" action="${changePlanPath}">
+      <input type="hidden" name="id" value="${escapeHtml(id)}">
+      <input type="hidden" name="plan" value="${escapeHtml(plan.id)}">
+      <button class="btn btn--block" type="submit">${next ? "Keep" : "Review"} ${escapeHtml(plan.name)} · ${escapeHtml(cloudComputerPriceLine(plan, "en-US").line)}</button></form>`,
+    )
+    .join("");
+  return `<p class="lead">${description(current)}</p>${later}${pending}${choices ? `<h2 class="section-title">Change plan</h2>${choices}${effects}` : ""}`;
+}
+
+export function confirmation(id: string, change: import("./plan-changes.js").PlanChange) {
+  const { target, kind, due, end, key } = change;
+  const amount = cloudComputerPriceLine(
+    { currency: target.currency, amountMinor: due },
+    "en-US",
+  ).price;
+  const timing =
+    kind === "down"
+      ? `Your current plan lasts until ${when(end)}. The new plan starts then.`
+      : kind === "restore"
+        ? "Keep your current plan and cancel the scheduled change."
+        : "The new plan starts when Stripe confirms payment.";
+  return `<p class="lead">${description(target)}</p><p class="lead"><strong>Due today · ${escapeHtml(amount)}</strong><br>${timing}</p>${effects}
+    <form method="post" action="${changePlanPath}">
+      <input type="hidden" name="id" value="${escapeHtml(id)}">
+      <input type="hidden" name="confirm" value="${escapeHtml(key)}">
+      <button class="btn btn--primary" type="submit">Confirm change</button>
+    </form>`;
+}

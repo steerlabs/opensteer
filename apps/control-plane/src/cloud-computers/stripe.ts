@@ -211,7 +211,22 @@ const price = z.object({
     .nullable(),
 });
 const stripeTimestamp = z.number().int().positive().max(253_402_300_799);
+const invoiceLines = z.object({
+  has_more: z.boolean(),
+  data: z.array(
+    z.object({
+      pricing: z.object({ price_details: z.object({ price: z.string() }).nullish() }).nullish(),
+      parent: z
+        .object({ subscription_item_details: z.object({ proration: z.boolean() }).nullish() })
+        .nullish(),
+      period: z.object({ start: z.number(), end: z.number() }),
+    }),
+  ),
+});
 const billingInvoice = z.object({
+  amount_due: z.number().int().optional(),
+  currency: z.string().optional(),
+  lines: invoiceLines.optional(),
   id: stripeToken("in").optional(),
   status: z.enum(["draft", "open", "paid", "uncollectible", "void"]),
   attempt_count: z.number().int().nonnegative(),
@@ -220,6 +235,7 @@ const billingInvoice = z.object({
   hosted_invoice_url: z.url({ protocol: /^https$/u }).nullish(),
 });
 const stripeSubscription = z.object({
+  collection_method: z.string().optional(),
   cancel_at: stripeTimestamp.nullish(),
   cancel_at_period_end: z.boolean().optional(),
   pending_update: z
@@ -255,6 +271,7 @@ const stripeSubscription = z.object({
     data: z.array(
       z.object({
         id: stripeToken("si").optional(),
+        current_period_start: stripeTimestamp.optional(),
         current_period_end: stripeTimestamp.optional(),
         price: z.object({ id: stripeToken("price"), currency: z.string() }),
         quantity: z.number().int(),
@@ -357,6 +374,67 @@ export class CloudComputerStripe {
       `subscriptions/${subscriptionId.parse(id)}?expand%5B%5D=latest_invoice`,
       stripeSubscription,
     );
+  }
+
+  async previewPlan(input: {
+    subscription: string;
+    item: string;
+    price: string;
+    date: number;
+    currency: string;
+  }) {
+    const invoice = await this.#request(
+      "invoices/create_preview",
+      z.object({
+        currency: z.string(),
+        amount_due: z.number().int().nonnegative(),
+        lines: invoiceLines,
+      }),
+      {
+        subscription: subscriptionId.parse(input.subscription),
+        "subscription_details[items][0][id]": stripeToken("si").parse(input.item),
+        "subscription_details[items][0][price]": stripeToken("price").parse(input.price),
+        "subscription_details[items][0][quantity]": "1",
+        "subscription_details[proration_behavior]": "always_invoice",
+        "subscription_details[proration_date]": String(input.date),
+      },
+    );
+    // A renewal or unrelated invoice items would make this a misleading amount for today.
+    if (
+      invoice.currency !== input.currency ||
+      invoice.lines.has_more ||
+      !invoice.lines.data.some((line) => line.pricing?.price_details?.price === input.price) ||
+      invoice.lines.data.some((line) => !line.parent?.subscription_item_details?.proration)
+    )
+      throw new ControlPlaneError("conflict", "Could not confirm the amount due today.");
+    return invoice.amount_due;
+  }
+
+  async changePlan(input: {
+    item: string;
+    subscription: string;
+    price: string;
+    key: string;
+    date: number | null;
+  }) {
+    const result = await this.#request(
+      `subscription_items/${stripeToken("si").parse(input.item)}`,
+      z.object({ id: stripeToken("si"), subscription: subscriptionId }),
+      {
+        price: stripeToken("price").parse(input.price),
+        quantity: "1",
+        ...(input.date === null
+          ? { proration_behavior: "none" }
+          : {
+              payment_behavior: "pending_if_incomplete",
+              proration_behavior: "always_invoice",
+              proration_date: String(input.date),
+            }),
+      },
+      `computer-plan:${input.key}`,
+    );
+    if (result.id !== input.item || result.subscription !== input.subscription)
+      throw new ControlPlaneError("unavailable", "Stripe returned another subscription item");
   }
 
   async validateOffer(
@@ -677,22 +755,23 @@ export class CloudComputerStripe {
 }
 
 export type StripeSubscription = Awaited<ReturnType<CloudComputerStripe["subscription"]>>;
-export type StripeBilling = Pick<
-  CloudComputerStripe,
-  | "checkout"
-  | "portal"
-  | "subscription"
-  | "cancel"
-  | "findCheckout"
-  | "validateOffer"
-  | "expireCheckout"
-  | "refundCheckout"
-  | "deleteIdleCustomer"
-  | "createCustomer"
-  | "keepCustomer"
-  | "findCustomers"
-  | "validatePortal"
->;
+export type StripeBilling = Partial<Pick<CloudComputerStripe, "previewPlan" | "changePlan">> &
+  Pick<
+    CloudComputerStripe,
+    | "checkout"
+    | "portal"
+    | "subscription"
+    | "cancel"
+    | "findCheckout"
+    | "validateOffer"
+    | "expireCheckout"
+    | "refundCheckout"
+    | "deleteIdleCustomer"
+    | "createCustomer"
+    | "keepCustomer"
+    | "findCustomers"
+    | "validatePortal"
+  >;
 
 export function billingStatus(subscription: StripeSubscription): BillingStatus {
   switch (subscription.status) {

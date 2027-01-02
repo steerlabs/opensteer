@@ -1,4 +1,4 @@
-import { listPlans } from "../billing/computer-plan-page.js";
+import { listPlans, changesFor, confirmation } from "../billing/computer-plan-page.js";
 import type { ComputerOffers } from "../billing/computer-offers.js";
 import {
   cloudComputerPriceLine,
@@ -87,6 +87,7 @@ export type CloudComputerLanding =
     }
   | {
       readonly kind: "computer";
+      readonly plans?: Parameters<typeof changesFor>[1];
       readonly plan: Plan;
       readonly computer: Computer;
       /** Where "Open" posts: the Account's sign-in at this Opensteer's stable address. */
@@ -391,6 +392,7 @@ export function cloudComputerLandingBody(input: {
               : cloudWords("cloud.given"),
           )
         : `<h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2><p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
+    ${changesFor(computer.id, state.plans)}
     ${computer.renewalFailed ? "" : `<a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>`}`
     }
     <div class="stack">${power}</div>`,
@@ -908,6 +910,19 @@ export function cloudComputerCheckoutBody(input: {
       ${approval}${clock}
     </form>`,
     end: `<a class="btn btn--ghost" href="${cloudComputerPortalPath}">${escapeHtml(cloudWords("cloud.web.checkout.back"))}</a><button class="btn btn--primary" form="checkout" type="submit">${escapeHtml(cloudWords("cloud.checkout"))}</button>`,
+  });
+}
+
+export function planConfirmationBody(
+  account: CloudComputerPageAccount,
+  id: string,
+  change: Parameters<typeof confirmation>[1],
+) {
+  return page({
+    account,
+    title: "Review your plan change",
+    content: confirmation(id, change),
+    end: `<a class="btn btn--ghost" href="${cloudComputerPortalPath}">Back</a>`,
   });
 }
 

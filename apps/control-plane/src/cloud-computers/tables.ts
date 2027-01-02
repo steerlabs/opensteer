@@ -1,3 +1,4 @@
+import type { PlanChange, NextPlan } from "../billing/plan-changes.js";
 import type { ComputerOffer } from "../billing/plans.js";
 import type { ColumnType, Generated } from "kysely";
 import type {
@@ -86,6 +87,8 @@ export interface CloudComputerTable {
   stripeSubscriptionId: string;
   stripePriceId: string;
   computerPlan: ColumnType<ComputerOffer | null, string | null | undefined, string | null>;
+  planChange: ColumnType<PlanChange | null, string | null | undefined, string | null>;
+  nextPlan: ColumnType<NextPlan | null, string | null | undefined, string | null>;
   billingCurrency: string;
   billingStatus: BillingStatus;
   renewsAt: Generated<Date | null>;

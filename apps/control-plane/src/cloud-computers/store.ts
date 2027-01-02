@@ -107,6 +107,7 @@ import {
 } from "kysely";
 import { computerOffers, offerVersion, publicPrice } from "../billing/computer-offers.js";
 import type { ComputerOffer } from "../billing/plans.js";
+import { PlanChanges } from "../billing/plan-changes.js";
 import { Billing } from "../billing/billing.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
@@ -246,6 +247,7 @@ export class CloudComputerStore {
   readonly secondEgress: FleetEgress;
   readonly invitations: CloudComputerInvitations;
   readonly billing: Billing;
+  readonly planChanges: PlanChanges;
   readonly browserOnly: BrowserOnly;
   readonly #db: Database;
   readonly #options: StoreOptions;
@@ -267,6 +269,17 @@ export class CloudComputerStore {
       plans: options.config.billing.plans,
       stripe: options.stripe,
       now: this.#now,
+    });
+    this.planChanges = new PlanChanges(database, {
+      stripe: options.stripe,
+      now: this.#now,
+      offers: async () =>
+        this.plansSupported && this.#offerValid && !(await this.billing.salesStopped("computer"))
+          ? this.billing.confirmedComputers()
+          : [],
+      lock: lockedComputer,
+      apply: (tx, id, plan) => this.#applyPlan(tx, id, plan),
+      attention: (message) => this.#billingAttention(message),
     });
     this.browsers = new CloudBrowsers(database, {
       heldDeployment: (accountId) => this.heldDeployment(accountId),
@@ -1097,7 +1110,9 @@ export class CloudComputerStore {
   }
 
   async applyStripeEvent(event: StripeEvent): Promise<void> {
-    return this.#applyStripeEvent(this.#db, event);
+    await this.#applyStripeEvent(this.#db, event);
+    if (event.operation === "billing")
+      await this.planChanges.reconcile(this.#db, event.subscriptionId, false);
   }
 
   async #applyStripeEvent(db: Database, event: StripeEvent): Promise<void> {
@@ -1328,6 +1343,8 @@ export class CloudComputerStore {
             stripeCustomerId: payment.customer,
             stripeSubscriptionId: payment.subscription,
             stripePriceId: attempt.stripePriceId,
+            planChange: null,
+            nextPlan: null,
             computerPlan: attempt.computerPlan ? JSON.stringify(attempt.computerPlan) : null,
             billingCurrency: attempt.currency,
             billingStatus: billing,
@@ -1768,6 +1785,8 @@ export class CloudComputerStore {
     const now = this.#now();
     const matches =
       matchesPrice(subscription, row.stripePriceId, row.billingCurrency) ||
+      (row.planChange &&
+        matchesPrice(subscription, row.planChange.target.priceId, row.billingCurrency)) ||
       this.#computers.some((plan) => matchesPrice(subscription, plan.priceId, plan.currency));
     if (!matches && (billing === "active" || billing === "past_due")) {
       this.#billingAttention(
@@ -2029,15 +2048,18 @@ export class CloudComputerStore {
       });
     const rows = await db
       .selectFrom("cloudComputers")
-      .select("stripeSubscriptionId")
+      .select(["stripeSubscriptionId", "planChange", "nextPlan"])
       .where("tombstonedAt", "is", null)
       .where("state", "!=", "deleted")
       .where("deletionRequestedAt", "is", null)
       .execute();
-    for (const row of rows)
+    for (const row of rows) {
       await run(() =>
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
+      if (row.planChange || row.nextPlan)
+        await run(() => this.planChanges.reconcile(db, row.stripeSubscriptionId, true));
+    }
     await run(() => this.browserOnly.sweep(db));
     await run(() => this.browserOnly.sweepSignup(db));
     await run(() => this.browserOnly.promote(db));

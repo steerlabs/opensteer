@@ -4,8 +4,8 @@ import {
   integration,
 } from "../cloud-computers/cloud-computers.test-support.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
-import { StripePaidCheckoutSchema } from "../cloud-computers/stripe.js";
-import { listPlans } from "./computer-plan-page.js";
+import { StripePaidCheckoutSchema, type StripeSubscription } from "../cloud-computers/stripe.js";
+import { listPlans, confirmation, changesFor } from "./computer-plan-page.js";
 import type { BillingPlan } from "./plans.js";
 
 const first = {
@@ -199,4 +199,256 @@ integration("computer plans", () => {
       expect(await older.listForAccount(account.id)).toEqual([]);
     },
   );
+
+  const pass = async (store = f.cloud) => {
+    await store.reconcileBilling((error) => {
+      throw error;
+    });
+  };
+
+  async function changing() {
+    const { account, id, order } = await buy();
+    const { subscription } = order;
+    const now = Math.floor(+f.now / 1000);
+    const end = now + 86400;
+    const item = {
+      id: "si_1",
+      current_period_start: now - 86400,
+      current_period_end: end,
+      ...order.details.items.data[0]!,
+    };
+    let remote: StripeSubscription = {
+      ...order.details,
+      collection_method: "charge_automatically",
+      latest_invoice: { ...order.details.latest_invoice, id: "in_first" },
+      items: { has_more: false, data: [item] },
+    };
+    const set = (patch: Partial<StripeSubscription>) => {
+      remote = { ...remote, ...patch };
+      f.subscriptions.set(subscription, remote);
+    };
+    set({});
+    await f.database
+      .updateTable("cloudComputers")
+      .where("id", "=", id)
+      .set({ workspaceAllocated: true, renewsAt: new Date(end * 1000) })
+      .execute();
+    const row = () =>
+      f.database
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    const price = (priceId: string, start = item.current_period_start, until = end) => ({
+      has_more: false,
+      data: [
+        {
+          ...item,
+          price: { id: priceId, currency: "usd" },
+          current_period_start: start,
+          current_period_end: until,
+        },
+      ],
+    });
+    const invoice = (priceId: string, start = now, until = end) => ({
+      id: "in_" + priceId + "_" + start,
+      status: "paid" as const,
+      attempt_count: 1,
+      billing_reason: start === now ? "subscription_update" : "subscription_cycle",
+      amount_due: 600,
+      currency: "usd",
+      lines: {
+        has_more: false,
+        data: [{ period: { start, end: until }, pricing: { price_details: { price: priceId } } }],
+      },
+    });
+    const paid = () =>
+      set({
+        items: price(second.priceId),
+        pending_update: null,
+        latest_invoice: invoice(second.priceId),
+      });
+    setComputerPlan.mockClear();
+    f.stripe.changePlan.mockImplementation(async (input) => {
+      if (input.date !== null) paid();
+      else set({ items: price(input.price) });
+    });
+    const quote = (plan = "second") => f.cloud.planChanges.quote(account.id, id, plan);
+    const confirm = (key: string) => f.cloud.planChanges.confirm(account.id, id, key);
+    const change = async (plan = "second") => confirm((await quote(plan)).key);
+    return {
+      id,
+      account,
+      subscription,
+      quote,
+      confirm,
+      change,
+      row,
+      now,
+      end,
+      price,
+      invoice,
+      paid,
+      set,
+    };
+  }
+
+  it("charges once across two tabs, at the preview instant, and ignores a late failure event", async () => {
+    const c = await changing();
+    const previous = await c.quote();
+    const quote = await c.quote();
+    expect(confirmation(c.id, quote)).toContain("$6.00");
+    await expect(c.confirm(previous.key)).rejects.toThrow("changed");
+    const results = await Promise.allSettled([c.confirm(quote.key), c.confirm(quote.key)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(f.stripe.changePlan).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ date: quote.date, key: quote.key }),
+    );
+    const event = { parent: { subscription_details: { subscription: c.subscription } } };
+    await f.webhook("invoice.payment_failed", event, "evt_old");
+    await f.webhook("invoice.payment_failed", event, "evt_old");
+    expect((await c.row()).computerPlan).toEqual(second);
+    expect(setComputerPlan).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      c.id,
+      second.includes,
+    );
+  });
+
+  it("requires a new confirmation if the amount or period changes", async () => {
+    const c = await changing();
+    const quote = await c.quote();
+    f.stripe.previewPlan.mockResolvedValueOnce(601);
+    await expect(c.confirm(quote.key)).rejects.toThrow("changed");
+    c.set({ items: c.price(first.priceId, c.end, c.end + 86400) });
+    await expect(c.confirm(quote.key)).rejects.toThrow("changed");
+    expect(f.stripe.changePlan).not.toHaveBeenCalled();
+  });
+
+  it("recovers after Stripe changed the price but its reply was lost, even after restart", async () => {
+    const c = await changing();
+    f.stripe.changePlan.mockImplementationOnce(async () => {
+      c.paid();
+      throw new Error("lost");
+    });
+    await expect(c.change()).rejects.toThrow("lost");
+    expect((await c.row()).computerPlan).toEqual(first);
+    await pass(f.createBillingStore());
+    expect((await c.row()).computerPlan).toEqual(second);
+    expect(f.stripe.changePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a lost request under the same name before the preview expires", async () => {
+    const c = await changing();
+    f.stripe.changePlan.mockRejectedValueOnce(new Error("lost"));
+    await expect(c.change()).rejects.toThrow("lost");
+    f.now = new Date(+f.now + 60_000);
+    await pass();
+    const calls = f.stripe.changePlan.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect((await c.row()).computerPlan).toEqual(second);
+  });
+
+  it.each([true, false])(
+    "keeps the old plan until the bank check finishes (paid %s)",
+    async (paid) => {
+      const c = await changing();
+      const bill = c.invoice(second.priceId);
+      f.stripe.changePlan.mockImplementationOnce(async () =>
+        c.set({
+          pending_update: { expires_at: c.end },
+          latest_invoice: {
+            ...bill,
+            status: "open",
+            hosted_invoice_url: "https://invoice.example.test/pay",
+          },
+        }),
+      );
+      await c.change();
+      expect(await c.row()).toMatchObject({ stripePriceId: first.priceId, computerPlan: first });
+      expect(changesFor(c.id, await f.cloud.planChanges.view(c.account.id, c.id))).toContain(
+        "https://invoice.example.test/pay",
+      );
+      await expect(c.quote()).rejects.toThrow();
+      await pass();
+      expect(setComputerPlan).not.toHaveBeenCalled();
+      if (paid) c.paid();
+      else c.set({ pending_update: null, latest_invoice: { ...bill, status: "void" } });
+      await f.webhook(
+        paid
+          ? "customer.subscription.pending_update_applied"
+          : "customer.subscription.pending_update_expired",
+        { id: c.subscription },
+      );
+      expect(await c.row()).toMatchObject({
+        computerPlan: paid ? second : first,
+        stripePriceId: paid ? second.priceId : first.priceId,
+        planChange: null,
+      });
+      expect(f.stripe.changePlan).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the larger allowance until renewal and can undo a decrease for free", async () => {
+    const c = await changing();
+    await c.change();
+    await c.change(first.id);
+    expect(await c.row()).toMatchObject({
+      computerPlan: second,
+      stripePriceId: first.priceId,
+      nextPlan: { at: c.end, plan: first },
+    });
+    await c.change(second.id);
+    expect(await c.row()).toMatchObject({
+      computerPlan: second,
+      stripePriceId: second.priceId,
+      nextPlan: null,
+    });
+    await c.change(first.id);
+    expect(f.stripe.changePlan.mock.calls.map(([v]) => v.date)).toEqual([c.now, null, null, null]);
+    f.now = new Date(c.end * 1000 - 1);
+    await pass();
+    expect((await c.row()).computerPlan).toEqual(second);
+    f.now = new Date(c.end * 1000);
+    c.set({
+      items: c.price(first.priceId, c.end, c.end + 86400),
+      latest_invoice: c.invoice(first.priceId, c.end, c.end + 86400),
+    });
+    await pass();
+    expect(await c.row()).toMatchObject({ computerPlan: first, nextPlan: null });
+    expect(setComputerPlan).toHaveBeenCalledTimes(2);
+    expect(setComputerPlan).toHaveBeenLastCalledWith(expect.anything(), c.id, first.includes);
+  });
+
+  it("honors the larger price if Stripe renewed it while changing down", async () => {
+    const c = await changing();
+    await c.change();
+    f.stripe.changePlan.mockImplementationOnce(async () => {
+      f.now = new Date(c.end * 1000);
+      c.set({
+        items: c.price(first.priceId, c.end, c.end + 86400),
+        latest_invoice: c.invoice(second.priceId, c.end, c.end + 86400),
+      });
+    });
+    await c.change(first.id);
+    await pass();
+    expect(await c.row()).toMatchObject({ computerPlan: second, nextPlan: { at: c.end + 86400 } });
+  });
+
+  it("checks cancellation, pause, grace and deletion before taking payment", async () => {
+    const c = await changing();
+    const quote = await c.quote();
+    c.set({ cancel_at_period_end: true });
+    await expect(c.confirm(quote.key)).rejects.toThrow();
+    c.set({ cancel_at_period_end: false, pause_collection: { behavior: "void" } });
+    await expect(c.confirm(quote.key)).rejects.toThrow();
+    c.set({ pause_collection: null });
+    const write = f.database.updateTable("cloudComputers").where("id", "=", c.id);
+    await write.set({ billingGraceUntil: new Date(c.end * 1000) }).execute();
+    await expect(c.confirm(quote.key)).rejects.toThrow();
+    await write.set({ billingGraceUntil: null, deletionRequestedAt: f.now }).execute();
+    await expect(c.confirm(quote.key)).rejects.toThrow();
+    expect(f.stripe.changePlan).not.toHaveBeenCalled();
+  });
 });

@@ -13,6 +13,10 @@ BEGIN
     ALTER TABLE public.cloud_computer_checkouts ADD COLUMN computer_plan jsonb;
     ALTER TABLE public.cloud_computers ADD COLUMN computer_plan jsonb;
   END IF;
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.cloud_computers'::regclass
+      AND attname = 'plan_change' AND NOT attisdropped) THEN
+    ALTER TABLE public.cloud_computers ADD COLUMN plan_change jsonb, ADD COLUMN next_plan jsonb;
+  END IF;
   IF to_regclass('public.billing_settings') IS NOT NULL THEN RETURN; END IF;
   ALTER TABLE public.cloud_computers ADD COLUMN IF NOT EXISTS billing_grace_until timestamptz;
   -- No foreign key: the customer is still to be deleted at Stripe once the Account is gone.

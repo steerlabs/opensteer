@@ -1,3 +1,4 @@
+import { changePlanPath } from "../billing/computer-plan-page.js";
 import { randomUUID } from "node:crypto";
 import {
   CloudComputerIdSchema,
@@ -32,6 +33,7 @@ import {
   cloudComputerOtherAddressBody,
   cloudComputerPortalPath,
   cloudComputerPaymentBody,
+  planConfirmationBody,
   cloudComputerRefusal,
   cloudComputerSettingsAnchor,
   cloudComputerSetupBody,
@@ -304,6 +306,43 @@ export function registerCloudComputerPortal(
     }
   });
 
+  app.post(changePlanPath, async (request, reply) => {
+    guard(request);
+    void reply.header("cache-control", "no-store");
+    requireExactOrigin(request, portalOrigin.origin);
+    if (!cloudComputers) return unavailable(reply);
+    const session = await readSession(request, reply);
+    if (!session) return signIn(reply, cloudComputerPortalPath);
+    const form = z
+      .union([
+        z.strictObject({ id: CloudComputerIdSchema, plan: z.string().max(40) }),
+        z.strictObject({ id: CloudComputerIdSchema, confirm: z.uuid() }),
+      ])
+      .safeParse(parseForm(request.body));
+    if (!form.success) throw new ControlPlaneError("bad_request", "Invalid plan change.");
+    const { id } = form.data;
+    const account = accountOf(session);
+    try {
+      if ("plan" in form.data) {
+        const quote = await cloudComputers.planChanges.quote(account, id, form.data.plan);
+        return sendBrowserPage(reply, {
+          body: planConfirmationBody(pageAccount(session), id, quote),
+          fonts,
+          title: titles,
+        });
+      }
+      await cloudComputers.planChanges.confirm(account, id, form.data.confirm);
+      return reply.redirect(cloudComputerPortalPath, 303);
+    } catch (error) {
+      const refusal = refused(error);
+      if (!refusal) throw error;
+      return renderLanding(reply.code(refusal.status), cloudComputers, session, {
+        refusal: refusal.refusal,
+        notice: null,
+      });
+    }
+  });
+
   app.get(cloudComputerBillingPortalPath, async (request, reply) => {
     guard(request);
     void reply.header("cache-control", "no-store");
@@ -448,6 +487,7 @@ export function registerCloudComputerPortal(
         ? {
             kind: "computer",
             plan: await store.planFor(account),
+            plans: current.given ? undefined : await store.planChanges.view(account, current.id),
             computer: current,
             openAction: await open(account, current),
           }

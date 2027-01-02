@@ -154,6 +154,8 @@ export function cloudComputerFixture(
   });
   const stripe = {
     checkout,
+    previewPlan: vi.fn<NonNullable<StripeBilling["previewPlan"]>>(async () => 600),
+    changePlan: vi.fn<NonNullable<StripeBilling["changePlan"]>>(async () => {}),
     portal: vi.fn<StripeBilling["portal"]>(async () => ({ url: portalUrl })),
     subscription: vi.fn(async (id: string) => subscriptions.get(id)!),
     validateOffer: vi.fn<StripeBilling["validateOffer"]>(async () => {}),
@@ -520,6 +522,8 @@ export function cloudComputerFixture(
       .where("deploymentId", "=", fixtureDeployment)
       .execute();
     checkout.mockClear();
+    stripe.previewPlan.mockReset();
+    stripe.changePlan.mockReset();
     eraseKey.mockReset().mockImplementation(vault.destroy);
     purge.mockReset().mockResolvedValue(true);
     stripe.subscription.mockClear();
