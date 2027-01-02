@@ -3830,22 +3830,35 @@ integration("Cloud Computer Account service", () => {
 
     it("never creates two Cloud Computers or two Opensteers when two purchases race", async () => {
       const account = await createAccount();
-      const first = purchase(account.id);
-      const second = purchase(account.id);
-      const [firstStart, secondStart] = await Promise.all([
-        startCheckout(account, first.requestId),
-        startCheckout(account, second.requestId),
-      ]);
-      const statuses = [firstStart.statusCode, secondStart.statusCode].sort((a, b) => a - b);
-      expect(statuses).toEqual([200, 409]);
-      const winner = firstStart.statusCode === 200 ? first : second;
-      const loser = winner === first ? second : first;
+      const winner = purchase(account.id);
+      const loser = purchase(account.id);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      checkout.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return { id: winner.session.id, url: checkoutUrl };
+      });
+      const first = startCheckout(account, winner.requestId);
+      await entered.promise;
+      try {
+        // A second tab must wait while the first card page is still being created.
+        expect((await startCheckout(account, loser.requestId)).statusCode).toBe(409);
+      } finally {
+        release.resolve();
+        await first;
+      }
+      expect((await first).statusCode).toBe(200);
+      // Once the URL is known both tabs get that same Checkout.
+      expect((await startCheckout(account, loser.requestId)).json()).toEqual({ url: checkoutUrl });
+      expect(checkout).toHaveBeenCalledTimes(1);
       const [firstPaid, secondPaid] = await Promise.all([
         webhook("checkout.session.completed", winner.session),
         webhook("checkout.session.completed", loser.session),
       ]);
       expect(firstPaid.statusCode).toBe(200);
       expect(secondPaid.statusCode).toBe(200);
+      expect(stripe.refundCheckout).toHaveBeenCalledExactlyOnceWith(loser.session);
       const computers = await database
         .selectFrom("cloudComputers")
         .select("id")
