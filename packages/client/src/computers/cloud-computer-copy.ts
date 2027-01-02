@@ -120,6 +120,15 @@ export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = fa
     return personal
       ? "Confirm the power state before changing this setting."
       : "Start or stop Linux before changing this setting.";
+  if (alwaysOn && workspace.aloneUsedUpUntil) {
+    const until = new Date(workspace.aloneUsedUpUntil).toLocaleDateString(undefined, {
+      month: "long",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+    const quiet = idleMinutes ? `${idleMinutes} quiet minutes` : "a quiet time";
+    return `This month’s hours of running with nobody there are used up. Until ${until} (UTC), ${target} sleeps after ${quiet} with everything left open, and wakes when you need it.`;
+  }
   if (alwaysOn) {
     return state === "stopped"
       ? `After you start ${target}, it stays on until you stop it.${cost}`

@@ -11,6 +11,7 @@ import type {
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { FastifyInstance } from "fastify";
 import type { Kysely, Transaction } from "kysely";
+import type { BillingPlan } from "../billing/plans.js";
 import type { createControlPlaneDatabase } from "../database/database.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { ControlPlaneError } from "../server/errors.js";
@@ -43,9 +44,35 @@ export interface WorkspaceExtensionV1 {
   }): Promise<WorkspaceProvider>;
 }
 
+export type ComputerPlan = Extract<BillingPlan, { product: "computer" }>["includes"];
+
+interface ComputerSize {
+  memoryGiB: number;
+  processors: number;
+}
+
+export interface ComputerUsage {
+  sandbox: {
+    usedCpuSeconds: number;
+    included: number | null;
+    resetsAt: string;
+    pausedUntil?: string;
+  };
+  alone: { usedSeconds: number; included: number | null; resetsAt: string; awakeSeconds: number };
+  size: { now?: ComputerSize; next?: ComputerSize };
+  disk: { nowGb?: number; nextGb?: number };
+}
+
 /** Optional compute extension. The Account authenticates the owner and locks
  * their current Home before a change. No VM operation runs inside that lock. */
 export interface WorkspaceProvider {
+  /** Under the Home lock. False if there is no main computer. */
+  setComputerPlan?(
+    tx: Transaction<ControlPlaneDatabaseSchema>,
+    id: CloudComputerId,
+    plan: ComputerPlan | null,
+  ): Promise<boolean>;
+  computerUsage?(id: CloudComputerId): Promise<ComputerUsage | undefined>;
   /** Persist the account stop under the Home lock. Stop Linux and all extra
    * machines asynchronously, deny new work until released. Repeatable, no VM I/O here. */
   setAccountStopped?(

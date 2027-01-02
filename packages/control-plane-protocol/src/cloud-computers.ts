@@ -576,6 +576,8 @@ export const LinuxWorkspaceSchema = z.object({
   alwaysOn: z.boolean(),
   /** Its owner can't keep it running, so apps offer no such switch. An earlier Account says nothing. */
   keepRunningOff: z.literal(true).optional().catch(undefined),
+  /** This month's hours of running with nobody there are used up, until then. Nothing but its person and agents keeps it awake. */
+  aloneUsedUpUntil: z.iso.datetime().optional().catch(undefined),
   autoWake: z.literal(true).optional(),
   /** On a failed start, the computer is off and the provider is retrying for capacity. */
   noMachine: z.literal(true).optional().catch(undefined),
