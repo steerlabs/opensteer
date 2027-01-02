@@ -118,6 +118,20 @@ integration("computer plans", () => {
     expect(f.checkout.mock.calls.at(-1)?.[0].priceId).toBe(first.priceId);
   });
 
+  it("alerts on a missing or inconsistent plan without inventing limits", async () => {
+    const { id } = await buy();
+    for (const plan of [null, JSON.stringify(second)]) {
+      f.billingAttention.mockClear();
+      await f.database
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ computerPlan: plan })
+        .execute();
+      await pass();
+      expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
+    }
+  });
+
   it("applies the selected plan on a completed repurchase of an allocated computer", async () => {
     const { id, account, order } = await buy();
     await f.database
@@ -424,6 +438,26 @@ integration("computer plans", () => {
     );
   });
 
+  it("shows current and next resources, credit and recurring tax terms", async () => {
+    const c = await changing();
+    const usage = vi.spyOn(f.cloud.workspaces!, "computerUsage").mockResolvedValueOnce({
+      size: { now: { memoryGiB: 8, processors: 2 }, next: { memoryGiB: 16, processors: 4 } },
+      disk: { nowGb: 60, nextGb: 90 },
+      alone: { usedSeconds: 0, awakeSeconds: 0, included: 3600, resetsAt: f.now.toISOString() },
+      sandbox: { usedCpuSeconds: 0, included: 7200, resetsAt: f.now.toISOString() },
+    });
+    const html = changesFor(c.id, await f.cloud.planChanges.view(c.account.id, c.id));
+    usage.mockRestore();
+    expect(html).toContain("Now · 8 GiB memory · 2 processors · 60 GB disk");
+    expect(html).toContain("After Shut down and start · 16 GiB memory · 4 processors · 90 GB disk");
+    f.stripe.previewPlan.mockResolvedValueOnce({ due: 0, credit: 600 });
+    const review = confirmation(c.id, { ...(await c.quote()), tax: "added" });
+    expect(review).toContain("Account credit applied · $6.00");
+    expect(review).toContain("Tax is added");
+    expect(review).toContain("Cancel any time");
+    expect(review).toContain(new Date(c.end * 1000).toUTCString());
+  });
+
   it("requires a new confirmation if the amount or period changes", async () => {
     const c = await changing();
     const quote = await c.quote();
@@ -505,6 +539,143 @@ integration("computer plans", () => {
       expect(f.stripe.changePlan).toHaveBeenCalledTimes(1);
     },
   );
+
+  async function pending(due = 600) {
+    const c = await changing();
+    const bill = {
+      ...c.invoice(second.priceId),
+      amount_due: due,
+      status: "open" as const,
+      hosted_invoice_url: "https://invoice.example.test/pay",
+    };
+    f.stripe.changePlan.mockImplementationOnce(async () =>
+      c.set({ pending_update: { expires_at: c.end - 3600 }, latest_invoice: bill }),
+    );
+    const quote = await c.quote();
+    await c.confirm(quote.key);
+    return { ...c, bill, key: quote.key };
+  }
+
+  it.each(["cancel", "subscription", "stop", "suspend", "grace", "delete"] as const)(
+    "voids only the open upgrade on %s",
+    async (action) => {
+      const c = await pending();
+      const html = changesFor(c.id, await f.cloud.planChanges.view(c.account.id, c.id));
+      expect(html).toContain("Cancel this change");
+      expect(html).toContain(new Date((c.end - 3600) * 1000).toUTCString());
+      if (action === "cancel") await f.cloud.planChanges.cancel(c.account.id, c.id, c.key);
+      else if (action === "subscription" || action === "grace") {
+        c.set(action === "subscription" ? { cancel_at_period_end: true } : { status: "past_due" });
+        await pass();
+      } else if (action === "stop") {
+        f.cloud.workspaces!.setAccountStopped = async () => {};
+        await f.cloud.setAccountStopped(c.account.id, true);
+      } else await f.cloud.mutate(c.id, action);
+      expect(f.stripe.voidPlanInvoice).toHaveBeenCalledExactlyOnceWith(c.bill.id);
+      expect((await c.row()).planChange).toBeNull();
+      expect(f.stripe.refundPlanInvoice).not.toHaveBeenCalled();
+    },
+  );
+
+  it("alerts on a different invoice amount and withholds its payment link", async () => {
+    const c = await pending(601);
+    expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(c.id));
+    expect(changesFor(c.id, await f.cloud.planChanges.view(c.account.id, c.id))).not.toContain(
+      c.bill.hosted_invoice_url,
+    );
+    expect(await f.cloud.operatorShow(c.id)).toMatchObject({
+      planChange: { stage: "pending", target: second.id },
+    });
+  });
+
+  it("keeps an entitled payment racing cancellation", async () => {
+    const c = await pending();
+    c.paid();
+    await f.cloud.planChanges.cancel(c.account.id, c.id, c.key);
+    expect((await c.row()).computerPlan).toEqual(second);
+    expect(f.stripe.refundPlanInvoice).not.toHaveBeenCalled();
+  });
+
+  it("refunds an upgrade paid during suspension, then restores its previous price", async () => {
+    const c = await pending();
+    f.stripe.voidPlanInvoice.mockImplementationOnce(async () => {
+      c.paid();
+      throw new Error("already paid");
+    });
+    await f.cloud.mutate(c.id, "suspend");
+    await pass(f.createBillingStore());
+    await pass();
+    expect(f.stripe.refundPlanInvoice).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: c.bill.id }),
+    );
+    expect(f.stripe.changePlan.mock.calls.at(-1)?.[0]).toMatchObject({
+      date: null,
+      price: first.priceId,
+    });
+    expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(c.id));
+    expect(await c.row()).toMatchObject({ planChange: null, computerPlan: first });
+  });
+
+  it("finds the paid upgrade behind a later draft renewal on a reordered failure event", async () => {
+    const c = await pending();
+    c.paid();
+    c.set({
+      latest_invoice: { ...c.invoice(second.priceId, c.end, c.end + 86400), status: "draft" },
+    });
+    f.stripe.planInvoices.mockResolvedValueOnce([c.invoice(second.priceId)]);
+    await f.webhook("invoice.payment_failed", {
+      parent: { subscription_details: { subscription: c.subscription } },
+    });
+    expect(f.stripe.planInvoices).toHaveBeenCalledWith(c.subscription, c.now, c.bill.id);
+    expect((await c.row()).computerPlan).toEqual(second);
+  });
+
+  it("does not retry an expired request, and permits a change after a void renewal", async () => {
+    const c = await changing();
+    c.set({
+      latest_invoice: { ...c.invoice(first.priceId, c.now - 86400, c.end), status: "void" },
+    });
+    f.stripe.changePlan.mockRejectedValueOnce(new Error("lost"));
+    await expect(c.change()).rejects.toThrow("lost");
+    f.now = new Date(+f.now + 301000);
+    await pass();
+    expect((await c.row()).planChange).toBeNull();
+    expect(f.stripe.changePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows a decrease and undo while sales are stopped, checking for archived prices first", async () => {
+    const c = await changing();
+    await c.change();
+    await f.cloud.setSales(true);
+    f.stripe.validateOffer.mockRejectedValueOnce(new Error("archived"));
+    await expect(c.quote(first.id)).rejects.toThrow("restore your current price");
+    await c.change(first.id);
+    await c.change(second.id);
+    expect((await c.row()).nextPlan).toBeNull();
+    expect(f.stripe.changePlan.mock.calls.map(([v]) => v.date)).toEqual([c.now, null, null]);
+  });
+
+  it("requires a free undo before a further upgrade", async () => {
+    const c = await changing();
+    await c.change();
+    await c.change(first.id);
+    const third = {
+      ...second,
+      id: "third",
+      priceId: "price_3",
+      amountMinor: first.amountMinor + second.amountMinor,
+    };
+    const store = await withPlans([first, second, third]);
+    await expect(store.planChanges.quote(c.account.id, c.id, third.id)).rejects.toThrow("changed");
+    await c.change(second.id);
+    f.stripe.changePlan.mockImplementationOnce(async () =>
+      c.set({ latest_invoice: c.invoice(third.priceId), items: c.price(third.priceId) }),
+    );
+    const quote = await store.planChanges.quote(c.account.id, c.id, third.id);
+    await store.planChanges.confirm(c.account.id, c.id, quote.key);
+    expect((await c.row()).computerPlan).toEqual(third);
+    expect(f.stripe.changePlan.mock.calls.map(([v]) => v.date)).toEqual([c.now, null, null, c.now]);
+  });
 
   it("keeps the larger allowance until renewal and can undo a decrease for free", async () => {
     const c = await changing();

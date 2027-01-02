@@ -226,7 +226,17 @@ integration("optional Linux workspaces", () => {
     };
     views.mockResolvedValueOnce(new Map([[id, workspace]]));
     const detail = await requestAs(account, "GET", accountCloudComputerPath(id));
-    expect(detail.json().workspace).toEqual(workspace);
+    const { workerDayMostUsd: _cost, ...included } = workspace;
+    expect(detail.json().workspace).toEqual(included);
+    await database
+      .updateTable("cloudComputers")
+      .set({ computerPlan: null })
+      .where("id", "=", id)
+      .execute();
+    views.mockResolvedValueOnce(new Map([[id, workspace]]));
+    expect(
+      (await requestAs(account, "GET", accountCloudComputerPath(id))).json().workspace,
+    ).toEqual(workspace);
     const message = "Extra computers can cost up to $5 a day here. Choose that or less.";
     change.mockRejectedValueOnce(new ControlPlaneError("conflict", message));
     const response = await requestAs(account, "POST", path, {

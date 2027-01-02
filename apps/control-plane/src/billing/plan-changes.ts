@@ -108,6 +108,8 @@ function samePurchase(a: Computer, b: Computer) {
     a.computerPlan?.priceId === b.computerPlan?.priceId &&
     a.planChange?.key === b.planChange?.key &&
     a.planChange?.stage === b.planChange?.stage &&
+    a.planChange?.expiresAt === b.planChange?.expiresAt &&
+    a.planChange?.upgradeInvoice === b.planChange?.upgradeInvoice &&
     a.planChange?.retryAt === b.planChange?.retryAt
   );
 }
@@ -336,13 +338,18 @@ export class PlanChanges {
         })
         .execute();
     });
-    await stripe.changePlan({
-      subscription: row.stripeSubscriptionId,
-      item: change.item,
-      price: change.target.priceId,
-      key: change.key,
-      date: change.kind === "up" ? change.date : null,
-    });
+    try {
+      await stripe.changePlan({
+        subscription: row.stripeSubscriptionId,
+        item: change.item,
+        price: change.target.priceId,
+        key: change.key,
+        date: change.kind === "up" ? change.date : null,
+      });
+    } catch (error) {
+      this.#options.attention(`Waiting for Stripe to confirm the plan change for ${row.id}.`);
+      throw error;
+    }
     await this.reconcile(db, row.stripeSubscriptionId, false);
   }
 
@@ -544,9 +551,20 @@ export class PlanChanges {
         return;
       }
       if (now >= change.date + lifetime || now >= change.end) await save(null);
+      else if (
+        change.stage === "sending" &&
+        (!active(row) ||
+          sub.cancel_at ||
+          sub.cancel_at_period_end ||
+          sub.status !== "active" ||
+          sub.pause_collection)
+      )
+        await save({ ...change, stage: "canceling" });
       return;
     }
-    const amountMatches = bill.amount_due === change.due;
+    const amountMatches =
+      bill.amount_due === change.due &&
+      Math.max(0, Math.min(bill.total ?? 0, -(bill.starting_balance ?? 0))) === change.credit;
     if (!amountMatches)
       attention(`The plan invoice differs from the confirmed amount for ${row.id}.`);
     const tracked = { ...change, upgradeInvoice: bill.id, pay: undefined, expiresAt: undefined };
