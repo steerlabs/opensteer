@@ -53,7 +53,7 @@ const config = {
   connectDomain: "connect.example.test",
   nativeOAuthClients: opensteerAccountNativeOAuthClients,
   adoptionOperationKey: "A".repeat(43),
-  cloudComputers: { stripeKey: "sk_test_example" },
+  cloudComputers: { stripeKey: "sk_test_example", billing: { tax: false, plans: [] } },
 } as ControlPlaneConfig;
 
 const provider: WorkspaceProvider = {
