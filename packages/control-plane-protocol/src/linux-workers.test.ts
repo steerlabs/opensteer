@@ -96,6 +96,13 @@ it("shows sandbox hours and list without dollars for a computer on a monthly pla
     sandboxes: [
       { name: "tests", state: "running" as const, cpus: 3, memoryGiB: 6, purpose: "unit tests" },
       { name: "proto", state: "resting" as const, cpus: 5, memoryGiB: 10 },
+      {
+        name: "build",
+        state: "ended" as const,
+        cpus: 3,
+        memoryGiB: 6,
+        filesUntil: "2027-01-07T18:00:00.000Z",
+      },
     ],
   };
   const planned = {
@@ -123,6 +130,12 @@ it("shows sandbox hours and list without dollars for a computer on a monthly pla
         state: "running",
       },
       { name: "proto", status: "Sleeping", detail: "5 processors, 10 GB", state: "resting" },
+      {
+        name: "build",
+        status: "Ended, files kept until Thursday, January 7, 1 PM",
+        detail: "3 processors, 6 GB",
+        state: "ended",
+      },
     ],
   });
   expect(view?.day).toBeUndefined();

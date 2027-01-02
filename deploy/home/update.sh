@@ -110,7 +110,8 @@ confirm_release() {
 # Each side publishes its own marker before checking the other. If the checks
 # overlap both can defer, but neither can start after seeing the other's marker.
 idle_update() {
-  compose exec -T host sh -ec '
+  local out='' status=0
+  out=$(compose exec -T host sh -ec '
     cd "${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}"
     if [ "$1" = installed ]; then rm -f idle-update-wanted; exit; fi
     if [ "$1" = finished ]; then rm -f idle-updating; exit; fi
@@ -119,12 +120,21 @@ idle_update() {
       if ! { test -s idle-update-until && test "$(cat idle-update-until)" -gt "$(date -u +%s)"; } &&
         [ -z "$(find idle-update-wanted -mmin +4320 2>/dev/null)" ]; then
         [ -e idle-update-wanted ] || touch idle-update-wanted
-        exit 1
+        printf "%s\n" "opensteer-idle-defer"
+        exit 75
       fi
     fi
     touch idle-updating
-    if [ -e idle-sleep ]; then rm -f idle-updating; exit 1; fi
-  ' sh "$1"
+    if [ -e idle-sleep ]; then
+      rm -f idle-updating
+      printf "%s\n" "opensteer-idle-defer"
+      exit 75
+    fi
+  ' sh "$1") || status=$?
+  if ((status == 0)); then return 0; fi
+  if ((status == 75)) && [[ $out == opensteer-idle-defer ]]; then return 75; fi
+  # A stopped or crashing Host cannot answer the window check; let the update repair it.
+  return 0
 }
 
 # update_home [MANIFEST.json]: the Home's next release, prepared whole in its own directory beside
@@ -217,7 +227,12 @@ update_home() (
   esac
 
   if $idle_configured; then
-    idle_update "$1" || { echo "Waiting for a quiet update window."; return 0; }
+    local idle_status=0
+    idle_update "$1" || idle_status=$?
+    if ((idle_status == 75)); then
+      echo "Waiting for a quiet update window."
+      return 0
+    fi
     idle_marked=true
   fi
 

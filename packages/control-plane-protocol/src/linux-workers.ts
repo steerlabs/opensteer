@@ -99,7 +99,7 @@ function sandboxRow(sandbox: LinuxSandbox, timeZone?: string | null): SandboxRow
             ? "Sleeping"
             : sandbox.state === "ended"
               ? sandbox.filesUntil
-                ? `Ended, files kept until ${formatPlanMoment(sandbox.filesUntil, { timeZone, timeOnly: true })}`
+                ? `Ended, files kept until ${formatPlanMoment(sandbox.filesUntil, { timeZone, weekday: true })}`
                 : "Ended"
               : "Unavailable";
   const parts = [`${sandbox.cpus} processors, ${sandbox.memoryGiB} GB`];
