@@ -261,15 +261,21 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       z.string().regex(/^\d+$/u).transform(Number).pipe(CloudComputerPlanSchema.shape.amountMinor),
     ),
   };
+  const interval = has("PRICE_INTERVAL")
+    ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
+    : ("month" as const);
   // The two say the same of one price, and one person pays in one currency.
   for (const one of payments ? billing.plans : [])
     if (
       one.currency !== plan.currency ||
       (one.priceId === stripePriceId &&
-        (one.product !== "computer" || !one.onSale || one.amountMinor !== plan.amountMinor))
+        (one.product !== "computer" ||
+          (!one.onSale && sales !== "closed") ||
+          one.amountMinor !== plan.amountMinor ||
+          one.interval !== interval))
     )
       throw new Error(
-        `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, CURRENCY or PRICE_MINOR`,
+        `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, CURRENCY, PRICE_MINOR or PRICE_INTERVAL`,
       );
   return {
     provisionerEmail: read(
@@ -386,9 +392,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
             .pipe(z.instanceof(URL)),
         )
       : undefined,
-    interval: has("PRICE_INTERVAL")
-      ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
-      : ("month" as const),
+    interval,
     ...(browserStopBy && browserStopBy.length > 0 ? { browserStopBy } : {}),
   };
 }

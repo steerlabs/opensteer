@@ -782,7 +782,16 @@ export class CloudComputerStore {
             returnUrl: this.#options.returnUrl?.toString() ?? null,
           })
           .executeTakeFirst();
-        await this.billing.reserveCustomer(tx, accountId);
+        // Everybody who orders waits for this transaction, so it doesn't wait long for Stripe, which
+        // may be deleting this person's old customer.
+        await sql`set local lock_timeout = '1s'`.execute(tx);
+        await this.billing.reserveCustomer(tx, accountId).catch((error: unknown) => {
+          throw error instanceof Error && "code" in error && error.code === "55P03"
+            ? new ControlPlaneError("unavailable", "Please try again in a moment.", {
+                cause: error,
+              })
+            : error;
+        });
       } else {
         if (replay.expiresAt <= now)
           throw new ControlPlaneError("conflict", "This checkout expired", {
@@ -839,6 +848,8 @@ export class CloudComputerStore {
     db: Database,
     accountId: ControlPlaneAccountId,
     requestId: string,
+    /** Looked at just now, outside the transaction below. */
+    customer?: string,
   ): Promise<void> {
     const recovered = await db.transaction().execute(async (tx) => {
       const owner = await tx
@@ -899,13 +910,14 @@ export class CloudComputerStore {
         (close ||
           this.#now().getTime() - (row.lastStripeAttemptAt ?? row.createdAt).getTime() >= 60_000)
       ) {
-        const customer = await this.billing.knownCustomer(accountId, tx);
+        if (!close && !customer) return "customer";
+        const pays = customer ?? (await this.billing.knownCustomer(accountId, tx));
         // Without a customer there never was a card page, so there is none to close.
-        if (!customer) return close ? givenUp() : "customer";
+        if (!pays) return givenUp();
         const created = await this.#options.stripe.checkout({
           accountId,
           requestId,
-          customer,
+          customer: pays,
           priceId: row.stripePriceId,
           expiresAt: row.expiresAt,
           ...(row.returnUrl ? { returnUrl: new URL(row.returnUrl) } : {}),
@@ -962,8 +974,8 @@ export class CloudComputerStore {
       return undefined;
     });
     if (recovered === "customer") {
-      await this.billing.customer(accountId, db);
-      return this.#recoverCheckout(db, accountId, requestId);
+      const checked = await this.billing.customer(accountId, db);
+      return this.#recoverCheckout(db, accountId, requestId, checked);
     }
     if (recovered)
       await this.#applyStripeEvent(db, {
