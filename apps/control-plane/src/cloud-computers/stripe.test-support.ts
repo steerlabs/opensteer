@@ -22,22 +22,29 @@ export class TestSubscriptions extends Map<string, StripeSubscription> {
     const voidInvoice = vi.fn<StripeBilling["voidInvoice"]>(async (id) => {
       const current = this.invoices.get(id);
       if (!current) throw new Error(`Unexpected void ${id}`);
-      if (current.invoice.status === "paid") return "paid" as const;
+      if (current.invoice.status === "paid") return current.invoice;
       current.invoice = { ...current.invoice, status: "void" };
       const sub = this.get(current.subscription)!;
       if (sub.latest_invoice?.id === id)
         this.set(sub.id, { ...sub, latest_invoice: current.invoice });
       return "void" as const;
     });
-    const voidOpenInvoices = vi.fn<StripeBilling["voidOpenInvoices"]>(async (id) => {
+    const voidOpenInvoices = vi.fn<StripeBilling["voidOpenInvoices"]>(async (id, first) => {
       const paid: StripeInvoice[] = [];
+      let recent = false;
       for (const [key, current] of this.invoices) {
+        if (current.subscription !== id) continue;
+        if (key === first) recent = true;
         if (
-          current.subscription === id &&
-          (current.invoice.status === "open" || current.invoice.status === "uncollectible") &&
-          (await voidInvoice(key)) === "paid"
+          recent &&
+          current.invoice.status === "paid" &&
+          current.invoice.billing_reason === "subscription_cycle"
         )
-          paid.push(await invoice(key));
+          paid.push(current.invoice);
+        if (current.invoice.status !== "open" && current.invoice.status !== "uncollectible")
+          continue;
+        const result = await voidInvoice(key);
+        if (result !== "void") paid.push(result);
       }
       return paid;
     });

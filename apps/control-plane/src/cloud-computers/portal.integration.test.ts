@@ -458,7 +458,7 @@ integration("Cloud Computer website pages", () => {
       if (payment === "during")
         stripe.voidInvoice.mockImplementationOnce(async () => {
           subscriptions.set(id, paid);
-          return "paid" as const;
+          return paid.latest_invoice;
         });
       if (payment === "offline") stripe.subscription.mockRejectedValueOnce(new Error("No answer"));
       const response = await post(path, person, fields);
@@ -475,7 +475,7 @@ integration("Cloud Computer website pages", () => {
       if (payment === "unpaid") {
         expect(stripe.voidInvoice).toHaveBeenCalledWith("in_due");
         expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(id);
-        expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(id);
+        expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(id, "in_due");
         expect(await cloud.show(computer!.id)).toMatchObject({
           status: "suspended",
           canResubscribe: true,

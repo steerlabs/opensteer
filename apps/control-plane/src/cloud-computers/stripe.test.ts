@@ -309,28 +309,27 @@ it("voids only the specified subscription's open invoices across pages", async (
     const subscription = "sub_old";
     if (url.pathname === "/v1/invoices") {
       expect(url.searchParams.get("subscription")).toBe(subscription);
-      if (url.searchParams.get("status") === "uncollectible")
+      // The middle invoice was paid before this pass. The previous period
+      // must not count as another renewal.
+      const invoice = (id: string, status: string) => ({
+        id,
+        status,
+        attempt_count: 1,
+        billing_reason: "subscription_cycle",
+        parent: { subscription_details: { subscription } },
+      });
+      if (!url.searchParams.has("starting_after"))
         return Response.json({
-          has_more: false,
-          data: [
-            {
-              id: "in_forgone",
-              status: "uncollectible",
-              parent: { subscription_details: { subscription } },
-            },
-          ],
+          has_more: true,
+          data: [invoice("in_middle", "paid"), invoice("in_first", "open")],
         });
-      expect(url.searchParams.get("status")).toBe("open");
-      const more = !url.searchParams.has("starting_after");
-      if (!more) expect(url.searchParams.get("starting_after")).toBe("in_first");
+      expect(url.searchParams.get("starting_after")).toBe("in_first");
       return Response.json({
-        has_more: more,
+        has_more: false,
         data: [
-          {
-            id: more ? "in_first" : "in_second",
-            status: "open",
-            parent: { subscription_details: { subscription } },
-          },
+          invoice("in_second", "open"),
+          invoice("in_forgone", "uncollectible"),
+          invoice("in_previous", "paid"),
         ],
       });
     }
@@ -347,13 +346,12 @@ it("voids only the specified subscription's open invoices across pages", async (
       key,
       returnUrl: new URL("https://account.example.test"),
     });
-    expect(await stripe.voidOpenInvoices("sub_old")).toEqual([
-      { id: "in_second", status: "paid", attempt_count: 2 },
-    ]);
+    expect(
+      (await stripe.voidOpenInvoices("sub_old", "in_second")).map((invoice) => invoice.id),
+    ).toEqual(["in_middle", "in_second"]);
     expect(calls).toEqual([
       "POST /v1/invoices/in_first/void",
       "POST /v1/invoices/in_second/void",
-      "GET /v1/invoices/in_second",
       "GET /v1/invoices/in_second",
       "POST /v1/invoices/in_forgone/void",
     ]);
@@ -363,6 +361,7 @@ it("voids only the specified subscription's open invoices across pages", async (
         data: [
           {
             id: "in_other",
+            attempt_count: 1,
             status: "open",
             parent: { subscription_details: { subscription: "sub_other" } },
           },
@@ -370,7 +369,7 @@ it("voids only the specified subscription's open invoices across pages", async (
       }),
     );
     await expect(stripe.voidOpenInvoices("sub_old")).rejects.toThrow();
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(4);
   } finally {
     provider.mockRestore();
   }

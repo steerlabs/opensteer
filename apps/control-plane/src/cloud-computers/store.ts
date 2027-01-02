@@ -1248,7 +1248,13 @@ export class CloudComputerStore {
             const paid = existing.billingGraceUntil
               ? await this.#settleRenewalInvoices(previous, existing.billingGraceInvoice)
               : [];
-            paid.push(...(await this.#voidOpenInvoices(existing.id, previous.id)));
+            paid.push(
+              ...(await this.#voidOpenInvoices(
+                existing.id,
+                previous.id,
+                existing.billingGraceInvoice,
+              )),
+            );
             const until = paidThrough(previous, paid);
             const now = this.#now();
             if (until && until > now && !existing.leftAt) {
@@ -1819,7 +1825,10 @@ export class CloudComputerStore {
         : null;
     const invoiceId =
       row.billingGraceInvoice ??
-      (subscription.latest_invoice?.status === "open" ? subscription.latest_invoice.id : null) ??
+      (subscription.latest_invoice?.status === "open" ||
+      subscription.latest_invoice?.status === "uncollectible"
+        ? subscription.latest_invoice.id
+        : null) ??
       null;
     let status: BillingStatus = samePlan || billing === "canceled" ? billing : "inactive";
     let billingPaidUntil = row.billingPaidUntil;
@@ -1921,9 +1930,9 @@ export class CloudComputerStore {
     return due ? id : undefined;
   }
 
-  async #voidOpenInvoices(computer: CloudComputerId, subscription: string) {
+  async #voidOpenInvoices(computer: CloudComputerId, subscription: string, first?: string | null) {
     try {
-      return await this.#options.stripe.voidOpenInvoices(subscription);
+      return await this.#options.stripe.voidOpenInvoices(subscription, first);
     } catch (error) {
       this.#billingAttention(`Invoice void pending for Cloud Computer ${computer}`);
       throw error;
@@ -1949,8 +1958,8 @@ export class CloudComputerStore {
         paid.push(invoice);
       if (invoice.status !== "open" && invoice.status !== "uncollectible") continue;
       if (!invoice.id) throw new ControlPlaneError("unavailable", "Missing renewal invoice ID");
-      if ((await stripe.voidInvoice(invoice.id)) === "paid")
-        paid.push(await stripe.invoice(invoice.id));
+      const settled = await stripe.voidInvoice(invoice.id);
+      if (settled !== "void") paid.push(settled);
     }
     return paid;
   }
@@ -1984,7 +1993,7 @@ export class CloudComputerStore {
       }
     }
     if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
-    paid.push(...(await this.#voidOpenInvoices(row.id, id)));
+    paid.push(...(await this.#voidOpenInvoices(row.id, id, invoiceId)));
     const paidUntil = paidThrough(subscription, paid);
     return { status: paidUntil && paidUntil > now ? "active" : "canceled", paidUntil };
   }
@@ -6151,7 +6160,10 @@ function view(
       (row.billingStatus === "active" && row.billingGraceUntil))
       ? {
           renewalFailed: true as const,
-          ...(row.billingGraceUntil && !row.billingCancelRequested && row.billingStatus === "active"
+          ...(row.billingGraceUntil &&
+          !row.billingCancelRequested &&
+          !row.billingEnding &&
+          row.billingStatus === "active"
             ? { billingGraceUntil: row.billingGraceUntil.toISOString() }
             : {}),
         }

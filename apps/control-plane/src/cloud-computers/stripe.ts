@@ -666,50 +666,51 @@ export class CloudComputerStripe {
   }
 
   /** A refusal can mean the card payment won. Only a final answer settles the race. */
-  async voidInvoice(id: string): Promise<"paid" | "void"> {
+  async voidInvoice(id: string): Promise<"void" | StripeInvoice> {
     const path = `invoices/${stripeToken("in").parse(id)}`;
-    const final = z.object({ id: z.literal(id), status: z.enum(["paid", "void"]) });
-    try {
-      return (await this.#request(`${path}/void`, final, {})).status;
-    } catch {
-      return (await this.#request(path, final)).status;
-    }
+    const final = z.union([
+      z.object({ id: z.literal(id), status: z.literal("void") }),
+      billingInvoice.extend({ id: z.literal(id), status: z.literal("paid") }),
+    ]);
+    const result = await this.#request(`${path}/void`, final, {}).catch(() =>
+      this.#request(path, final),
+    );
+    return result.status === "void" ? "void" : result;
   }
 
-  /** Cancel stops automatic collection but leaves finalized invoices payable. */
-  async voidOpenInvoices(id: string): Promise<StripeInvoice[]> {
+  /** Cancellation stops automatic collection but leaves finalized invoices payable.
+   * Stripe lists newest first. Include payments since the first failed invoice
+   * even on a retry after losing a void response, without counting older periods. */
+  async voidOpenInvoices(id: string, first?: string | null): Promise<StripeInvoice[]> {
     const paid: StripeInvoice[] = [];
-    // Uncollectible invoices can still be paid. Never void an invoice from
-    // another subscription, even if the same customer owns both.
-    for (const status of ["open", "uncollectible"] as const) {
-      const query = new URLSearchParams({
-        subscription: subscriptionId.parse(id),
-        status,
-        limit: "100",
-      });
-      const page = z.object({
-        has_more: z.boolean(),
-        data: z.array(
-          z.object({
-            id: stripeToken("in"),
-            status: z.literal(status),
-            parent: z.object({ subscription_details: z.object({ subscription: z.literal(id) }) }),
-          }),
-        ),
-      });
-      for (;;) {
-        const invoices = await this.#request(`invoices?${query}`, page);
-        for (const invoice of invoices.data) {
-          if ((await this.voidInvoice(invoice.id)) === "paid")
-            paid.push(await this.invoice(invoice.id));
-        }
-        if (!invoices.has_more) break;
-        const last = invoices.data.at(-1);
-        if (!last || last.id === query.get("starting_after"))
-          throw new ControlPlaneError("unavailable", "Stripe invoice pagination was incomplete");
-        query.set("starting_after", last.id);
+    const query = new URLSearchParams({ subscription: subscriptionId.parse(id), limit: "20" });
+    const page = z.object({
+      has_more: z.boolean(),
+      data: z.array(
+        billingInvoice.extend({
+          id: stripeToken("in"),
+          parent: z.object({ subscription_details: z.object({ subscription: z.literal(id) }) }),
+        }),
+      ),
+    });
+    let recent = Boolean(first);
+    for (;;) {
+      const invoices = await this.#request(`invoices?${query}`, page);
+      for (const invoice of invoices.data) {
+        if (invoice.status === "paid" && recent && invoice.billing_reason === "subscription_cycle")
+          paid.push(invoice);
+        if (invoice.id === first) recent = false;
+        if (invoice.status !== "open" && invoice.status !== "uncollectible") continue;
+        const result = await this.voidInvoice(invoice.id);
+        if (result !== "void") paid.push(result);
       }
+      if (!invoices.has_more) break;
+      const last = invoices.data.at(-1);
+      if (!last || last.id === query.get("starting_after"))
+        throw new ControlPlaneError("unavailable", "Stripe invoice pagination was incomplete");
+      query.set("starting_after", last.id);
     }
+    if (recent) throw new ControlPlaneError("unavailable", "Missing original renewal invoice");
     return paid;
   }
 

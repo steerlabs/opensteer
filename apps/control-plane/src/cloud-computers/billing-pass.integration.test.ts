@@ -199,7 +199,7 @@ integration("the billing pass", () => {
         deletionRequestedAt: null,
       });
       expect(stripe.voidInvoice).toHaveBeenCalledWith(open.id);
-      expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+      expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription, open.id);
       expect(subscriptions.get(order.subscription)?.status).toBe("canceled");
       await cloud.reconcileBilling(failed);
       expect(await cloud.show(id)).toMatchObject({ canResubscribe: true, renewalFailed: true });
@@ -254,7 +254,7 @@ integration("the billing pass", () => {
     });
     const next = await buy(account);
     expect(next.id).toBe(id);
-    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription, open.id);
     expect(await row(id)).toMatchObject({
       state: "active",
       stripeSubscriptionId: next.order.subscription,
@@ -378,7 +378,7 @@ integration("the billing pass", () => {
     expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
     expect((await row(id)).billingSettledAt).toBeNull();
     await cloud.reconcileBilling(failed);
-    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription, undefined);
     expect(await row(id)).toMatchObject({
       billingSettledAt: expect.any(Date),
       billingGraceUntil: null,
@@ -459,7 +459,7 @@ integration("the billing pass", () => {
         subscriptions.invoices.set(key, { subscription: order.subscription, invoice: paid });
         if (key === next.id)
           subscriptions.set(order.subscription, { ...current, latest_invoice: paid });
-        return "paid" as const;
+        return paid;
       });
       f.now = deadline;
       try {
@@ -477,6 +477,40 @@ integration("the billing pass", () => {
       expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
     },
   );
+
+  it("finds an intervening payment on retry after losing a void response", async () => {
+    const { id, order, deadline } = await failRenewal();
+    const end = Math.floor(+deadline / 1000) + 86400;
+    const middle = { ...open, id: "in_middle" };
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "past_due",
+      latest_invoice: middle,
+    });
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      status: "past_due",
+      latest_invoice: { ...open, id: "in_later" },
+    });
+    f.now = deadline;
+    stripe.voidOpenInvoices.mockImplementationOnce(async () => {
+      subscriptions.invoices.set(middle.id, {
+        subscription: order.subscription,
+        invoice: {
+          ...middle,
+          status: "paid",
+          lines: { data: [{ parent: { type: "subscription_item_details" }, period: { end } }] },
+        },
+      });
+      throw new Error("Lost response");
+    });
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("Lost response");
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      billingPaidUntil: new Date(end * 1000),
+    });
+  });
 
   it("returns a new purchase when an old invoice was paid at the same time", async () => {
     const { order, id, account } = await failRenewal();
@@ -497,7 +531,7 @@ integration("the billing pass", () => {
           lines: { data: [{ parent: { type: "subscription_item_details" }, period: { end } }] },
         },
       });
-      return "paid" as const;
+      return subscriptions.get(order.subscription)!.latest_invoice!;
     });
     const next = await buy(account);
     expect(stripe.cancel).toHaveBeenCalledWith(next.order.subscription);
@@ -518,7 +552,7 @@ integration("the billing pass", () => {
         ...order.details,
         latest_invoice: { ...open, status: "paid" },
       });
-      return "paid" as const;
+      return subscriptions.get(order.subscription)!.latest_invoice!;
     });
     await cloud.reconcileBilling(failed);
     expect(stripe.cancel).not.toHaveBeenCalled();
@@ -620,7 +654,7 @@ integration("the billing pass", () => {
     else await leave(id);
     await cloud.reconcileBilling(failed);
     expect(stripe.cancel).toHaveBeenCalledWith(order.subscription);
-    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription, undefined);
     expect(await row(id)).toMatchObject({
       state: change === "delete" ? "deleted" : "suspended",
       billingGraceUntil: null,
@@ -633,7 +667,7 @@ integration("the billing pass", () => {
     await cloud.reconcileBilling(failed);
     stripe.voidOpenInvoices.mockRejectedValueOnce(new Error("No answer"));
     const next = await buy(account);
-    expect(stripe.voidOpenInvoices).toHaveBeenCalledExactlyOnceWith(order.subscription);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledExactlyOnceWith(order.subscription, null);
     expect(await row(id)).toMatchObject({
       state: "suspended",
       stripeSubscriptionId: order.subscription,
