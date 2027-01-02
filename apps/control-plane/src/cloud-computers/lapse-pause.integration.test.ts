@@ -42,6 +42,16 @@ integration("a lapse that is over, while lapses delete nothing", () => {
       const account = await f.createAccount();
       const gift = await cloud.give(account.id);
       await cloud.takeBack(gift.id);
+      const endsAt = new Date(+f.now + 10 * 86_400_000);
+      await database
+        .updateTable("admissions")
+        .set({ endsAt })
+        .where("accountId", "=", account.id)
+        .where("what", "=", "computer")
+        .returning("accountId")
+        .executeTakeFirstOrThrow();
+      const giftDate = (await cloud.show(gift.id)).lapseDeletesAt;
+      expect(giftDate).toBeTruthy();
       if (replacement === "new") {
         await cloud.mutate(gift.id, "delete", account.id);
         await database
@@ -58,6 +68,11 @@ integration("a lapse that is over, while lapses delete nothing", () => {
       subscriptions.set(order.subscription, { ...order.details, status: "past_due" });
       await pass();
       expect(await cloud.show(id)).not.toHaveProperty("lapseDeletesAt");
+      // The fixture also exposes the retention date. It must come from the missed
+      // payment, even with a later free day still recorded on the same Account.
+      const paidDate = new Date(+f.now + billingLapseKeptMilliseconds).toISOString();
+      expect(paidDate).not.toBe(giftDate);
+      expect((await f.cloud.show(id)).lapseDeletesAt).toBe(paidDate);
       expect(await cloud.listForAccount(account.id)).toContainEqual(
         expect.objectContaining({ id, renewalFailed: true }),
       );

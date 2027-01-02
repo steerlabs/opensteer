@@ -236,6 +236,76 @@ integration("what the products share of billing", () => {
     );
   });
 
+  it("replaces a known customer deleted at Stripe before recovering a missing card page", async () => {
+    namedCustomers();
+    const account = await f.createAccount();
+    const old = await cloud.billing.customer(account.id);
+    f.checkout.mockRejectedValueOnce(new Error("No card page"));
+    await expect(order(account)).rejects.toThrow("No card page");
+    f.checkout.mockClear();
+    stripe.keepCustomer.mockImplementation(async (id) => id !== old);
+    later(2 * 60_000);
+    await cloud.reconcileBilling(failed);
+    const customer = await cloud.billing.knownCustomer(account.id);
+    expect(customer).toBeTruthy();
+    expect(customer).not.toBe(old);
+    expect(f.checkout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customer }));
+    expect(stripe.keepCustomer).toHaveBeenLastCalledWith(customer, `${account.id}@example.test`);
+    expect(await orders()).toMatchObject([{ status: "open", url: expect.any(String) }]);
+  });
+
+  it("releases the reservation when the customer row stays locked", async () => {
+    const account = await f.createAccount();
+    await cloud.billing.customer(account.id);
+    await other.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("billingCustomers")
+        .select("accountId")
+        .where("accountId", "=", account.id)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      await expect(order(account)).rejects.toMatchObject({
+        code: "unavailable",
+        message: "Please try again in a moment.",
+      });
+      expect(await orders()).toEqual([]);
+      expect(f.checkout).not.toHaveBeenCalled();
+    });
+    expect((await order(account)).url).toBeTruthy();
+  });
+
+  it.each([false, true])("expires a replay at the half hour, buying again: %s", async (again) => {
+    const first = again ? await f.buy() : null;
+    if (first) {
+      f.subscriptions.set(first.order.subscription, { ...first.order.details, status: "canceled" });
+      await cloud.reconcileBilling(failed);
+    }
+    const { account, requestId, session, url } = await order(first?.account);
+    stripe.findCheckout.mockResolvedValue({
+      id: session.id,
+      status: "open",
+      url,
+      payment: undefined,
+    });
+    f.checkout.mockClear();
+    later(30 * 60_000);
+    await expect(cloud.checkout(account.id, requestId)).rejects.toMatchObject({
+      reason: "cloud-computer-checkout-expired",
+    });
+    expect(stripe.expireCheckout).toHaveBeenCalledExactlyOnceWith(session.id);
+    expect(f.checkout).not.toHaveBeenCalled();
+    expect((await orders()).find((row) => row.requestId === requestId)).toMatchObject({
+      status: "expired",
+      url: null,
+      targetComputerId: first?.id ?? null,
+    });
+    if (first)
+      expect(await cloud.show(first.id)).toMatchObject({
+        canResubscribe: true,
+        status: "suspended",
+      });
+  });
+
   it("opens only so many card pages for one Account", async () => {
     await cloud.setSales(false, { perHour: 2, perDay: 3 });
     const account = await f.createAccount();
