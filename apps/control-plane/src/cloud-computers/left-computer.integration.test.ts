@@ -193,6 +193,13 @@ for (const snapshotCapacity of [3, undefined])
       const order = given ? undefined : await pay(person);
       if (given) await cloud.give(person.id, { forTheirOpensteer: true });
       const { id } = (await cloud.listForAccount(person.id))[0]!;
+      // These tests are of computers from when a hosted browser came with each.
+      if (!given)
+        await database
+          .updateTable("cloudComputers")
+          .set({ noHostedBrowser: false })
+          .where("id", "=", id)
+          .execute();
       const home = await moveOnto(id, { host, credential, epoch: 1 });
       const { deploymentId } = host;
       await cloud.fleetEgress.import({

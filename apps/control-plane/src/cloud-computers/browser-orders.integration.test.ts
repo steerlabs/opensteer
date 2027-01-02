@@ -240,7 +240,7 @@ integration("buying a browser", () => {
 
     const { subscription, tell } = pay(url);
     // Back before the event: it is there already.
-    expect(await p.get(`/browser?checkout=${randomUUID()}`)).toContain("You're in");
+    expect(await p.get(`/browser?checkout=${randomUUID()}`)).toContain("You&#39;re in");
     expect(await p.access()).toBe("ready");
     expect(await rowOf(subscription)).toMatchObject({
       accountId: p.id,

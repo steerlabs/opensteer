@@ -875,7 +875,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         });
 
         const orders = dependencies.cloudComputers!.browserOrders;
-        const renderPlans = async (reply: FastifyReply, session: PortalSession, notice?: string) => {
+        const renderPlans = async (
+          reply: FastifyReply,
+          session: PortalSession,
+          notice?: string,
+        ) => {
           const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
           const [access, offer, order] = await Promise.all([
             admission.access(accountId),

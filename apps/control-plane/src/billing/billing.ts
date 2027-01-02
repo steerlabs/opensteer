@@ -163,10 +163,14 @@ export class Billing {
         );
       this.#told.set(product, level);
     }
-    await db
-      .deleteFrom("billingSales")
+    const stale = await db
+      .selectFrom("billingSales")
+      .select("id")
       .where("soldAt", "<", new Date(+this.#now() - 24 * hourMs))
+      .orderBy("id")
       .execute();
+    for (const { id } of stale)
+      await db.deleteFrom("billingSales").where("id", "=", id).execute();
   }
 
   // ---- The customer ----

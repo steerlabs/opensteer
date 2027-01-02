@@ -1218,6 +1218,7 @@ integration("a cloud browser for somebody without a Cloud Computer", () => {
         endsAt: expect.any(String),
       },
       stoppedAt: null,
+      orders: [],
       browsers: [
         {
           id: (await browsersOf(person))[0]!.browser,

@@ -213,6 +213,7 @@ integration("the limit of the waiting list", () => {
     const otherProcess = new BrowserOnly(f.database, {
       browsers: f.cloud.browsers,
       waitingLimit: 3,
+      sold: false,
       now: () => new Date(),
       keyed: (text) => text,
     });

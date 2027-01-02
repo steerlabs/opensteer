@@ -295,6 +295,7 @@ export class BrowserOrders {
       .where("requestId", "=", requestId)
       .where("status", "=", "open")
       .where("paidAt", "is", null)
+      .$if(!sessionId, (query) => query.where("stripeSessionId", "is", null))
       .execute();
   }
 
@@ -428,9 +429,10 @@ export class BrowserOrders {
     for (const id of await this.#door.paidSubscriptions(db))
       await run(() => this.refresh(db, id));
     // Nothing is kept of a deleted Account's orders once they are finished.
-    await run(() =>
-      db
-        .deleteFrom("billingOrders as o")
+    await run(async () => {
+      const stale = await db
+        .selectFrom("billingOrders as o")
+        .select("o.requestId")
         .where("o.status", "in", ["completed", "expired", "refunded"])
         .where((eb) =>
           eb.not(
@@ -439,8 +441,11 @@ export class BrowserOrders {
             ),
           ),
         )
-        .execute(),
-    );
+        .orderBy("o.requestId")
+        .execute();
+      for (const { requestId } of stale)
+        await db.deleteFrom("billingOrders").where("requestId", "=", requestId).execute();
+    });
   }
 
   /** Brings a browser in line with its subscription. The row is held meanwhile, so what was read
