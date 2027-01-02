@@ -155,6 +155,42 @@ integration(
       expect(f.stripe.cancel).toHaveBeenCalledTimes(1);
     });
 
+    it("refuses new and replayed checkouts while suspended and finishes refunding a late payment", async () => {
+      const { account, order, id } = await f.buy();
+      const pass = () =>
+        f.cloud.reconcileBilling((error) => {
+          throw error;
+        });
+      f.subscriptions.set(order.subscription, { ...order.details, status: "past_due" });
+      await pass();
+      await f.cloud.mutate(id, "operator-suspend");
+      expect(await f.cloud.show(id)).not.toHaveProperty("renewalFailed");
+      f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+      await pass();
+      expect(await f.cloud.show(id)).not.toHaveProperty("canResubscribe");
+      const renewal = f.purchase(account.id);
+      const checkout = () => f.cloud.checkout(account.id, renewal.requestId, true);
+      await expect(checkout()).rejects.toMatchObject({ code: "forbidden" });
+      await f.cloud.mutate(id, "operator-unsuspend");
+      await checkout();
+      await f.cloud.mutate(id, "operator-suspend");
+      await expect(checkout()).rejects.toMatchObject({ code: "forbidden" });
+      f.stripe.refundCheckout.mockResolvedValueOnce(false);
+      expect((await f.webhook("checkout.session.completed", renewal.session)).statusCode).toBe(200);
+      expect(f.stripe.cancel).toHaveBeenCalledWith(renewal.subscription);
+      await f.cloud.mutate(id, "operator-unsuspend");
+      await pass();
+      expect(f.stripe.refundCheckout).toHaveBeenCalledTimes(2);
+      expect(
+        await f.database
+          .selectFrom("cloudComputerCheckouts")
+          .select("status")
+          .where("requestId", "=", renewal.requestId)
+          .executeTakeFirst(),
+      ).toEqual({ status: "refunded" });
+      expect(await f.cloud.show(id)).toMatchObject({ canResubscribe: true, status: "suspended" });
+    });
+
     it("still fulfills a checkout normally for an unstopped account", async () => {
       const { id } = await f.buy();
       const row = await f.database

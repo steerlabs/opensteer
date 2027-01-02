@@ -672,7 +672,10 @@ export class CloudComputerStore {
         .where("accountId", "=", accountId)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
-      // The owner of a Cloud Computer can always pay for it again.
+      if (existing?.operatorSuspension)
+        throw new ControlPlaneError("forbidden", "This Cloud Computer is suspended.", {
+          reason: "cloud-computer-operator-suspended",
+        });
       if (!existing && !(await this.invitations.allows(accountId, tx))) throw salesNotOpen();
       // Record the product the buyer accepted, including on a payment that
       // finishes after a rollout. A renewal keeps its original architecture.
@@ -883,7 +886,7 @@ export class CloudComputerStore {
       const target = row.targetComputerId
         ? await tx
             .selectFrom("cloudComputers")
-            .select("stripeSubscriptionId")
+            .select(["stripeSubscriptionId", "operatorSuspension"])
             .where("id", "=", row.targetComputerId)
             .executeTakeFirst()
         : undefined;
@@ -891,6 +894,7 @@ export class CloudComputerStore {
         !owner ||
         +this.#now() >= +row.createdAt + reservationMs ||
         Boolean(deleting) ||
+        Boolean(target?.operatorSuspension) ||
         ((!target || isGiven(target.stripeSubscriptionId)) &&
           (await this.billing.salesStopped("computer", tx)));
       let session = await this.#options.stripe.findCheckout({
@@ -1137,9 +1141,12 @@ export class CloudComputerStore {
             .set({ status: "refunded", timeZone: null, url: null })
             .executeTakeFirst();
           await releaseCheckoutTarget(tx, accountId, requestId);
+        } else {
+          await writeAttempt.set({ refundRequested: true, url: null }).executeTakeFirst();
         }
       };
       if (
+        attempt.refundRequested ||
         !owner ||
         attempt.status === "expired" ||
         owner.cloudStopped ||
@@ -1196,6 +1203,7 @@ export class CloudComputerStore {
       }
       if (
         existing?.deletionRequestedAt ||
+        existing?.operatorSuspension ||
         (attempt.targetComputerId && existing?.id !== attempt.targetComputerId)
       ) {
         await refund();
@@ -5991,6 +5999,8 @@ function view(
     id: row.id,
     ...(given ? { given: true as const } : {}),
     ...(!given &&
+    !row.operatorSuspension &&
+    !row.accountStopped &&
     !row.deletionRequestedAt &&
     !row.leftAt &&
     row.state !== "deleted" &&
@@ -6010,6 +6020,8 @@ function view(
     ...(row.noHostedBrowser && !row.ownBrowser ? { noBrowser: true as const } : {}),
     ...(given && row.everReady ? { ranBefore: true as const } : {}),
     ...(!given &&
+    !row.operatorSuspension &&
+    !row.accountStopped &&
     row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&
     !row.tombstonedAt &&

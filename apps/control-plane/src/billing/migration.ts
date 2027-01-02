@@ -14,6 +14,7 @@ BEGIN
     ADD COLUMN IF NOT EXISTS billing_paid_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_last_grace_until timestamptz,
     ADD COLUMN IF NOT EXISTS billing_cancel_requested boolean NOT NULL DEFAULT false;
+  ALTER TABLE public.cloud_computer_checkouts ADD COLUMN IF NOT EXISTS refund_requested boolean NOT NULL DEFAULT false;
   -- No foreign key: the customer is still to be deleted at Stripe once the Account is gone.
   CREATE TABLE public.billing_customers (
     account_id text PRIMARY KEY,

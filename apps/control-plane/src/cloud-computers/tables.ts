@@ -166,6 +166,8 @@ export interface CloudComputerCheckoutTable {
   targetComputerId: CloudComputerId | null;
   adoptDeploymentId: Generated<string | null>;
   paidAt: Generated<Date | null>;
+  /** Once a refund starts, retry it even if the computer can be used again. */
+  refundRequested: Generated<boolean>;
   returnUrl: Generated<string | null>;
   stripeSessionId: string | null;
   url: string | null;
