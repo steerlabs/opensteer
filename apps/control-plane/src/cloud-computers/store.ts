@@ -1024,10 +1024,16 @@ export class CloudComputerStore {
       .executeTakeFirst();
     if (!pending)
       throw new ControlPlaneError("conflict", "This renewal has changed. Check your subscription.");
-    await this.#db
-      .transaction()
-      .execute((tx) => this.#refreshSubscription(tx, pending.stripeSubscriptionId));
-    await syncComputerAccess(this.#db, id);
+    try {
+      await this.#db
+        .transaction()
+        .execute((tx) => this.#refreshSubscription(tx, pending.stripeSubscriptionId));
+      await syncComputerAccess(this.#db, id);
+      return "finished" as const;
+    } catch {
+      this.#billingAttention(`Cancellation pending for Cloud Computer ${id}`);
+      return "pending" as const;
+    }
   }
 
   async billingPortal(accountId: ControlPlaneAccountId) {

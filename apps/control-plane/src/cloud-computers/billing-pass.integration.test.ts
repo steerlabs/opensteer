@@ -268,7 +268,7 @@ integration("the billing pass", () => {
       });
       throw new Error("Lost void");
     });
-    await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toThrow("Lost void");
+    expect(await cloud.cancelRenewal(account.id, id, deadline)).toBe("pending");
     expect(await row(id)).toMatchObject({ state: "active", billingCancelRequested: true });
     await cloud.reconcileBilling(failed);
     expect(await row(id)).toMatchObject({

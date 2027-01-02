@@ -311,8 +311,9 @@ export function registerCloudComputerPortal(
     const { id, until } = z
       .strictObject({ id: CloudComputerIdSchema, until: z.iso.datetime() })
       .parse(parseForm(request.body));
+    let result;
     try {
-      await cloudComputers.cancelRenewal(accountOf(session), id, new Date(until));
+      result = await cloudComputers.cancelRenewal(accountOf(session), id, new Date(until));
     } catch (error) {
       const refusal = refused(error);
       if (!refusal) throw error;
@@ -323,7 +324,9 @@ export function registerCloudComputerPortal(
     }
     return renderLanding(reply, cloudComputers, session, {
       notice:
-        "Subscription canceled. If your renewal was paid, you have access through the paid period.",
+        result === "pending"
+          ? "We received your cancellation. It will finish shortly."
+          : "Subscription canceled. If your renewal was paid, you have access through the paid period.",
       refusal: null,
     });
   });
@@ -494,7 +497,12 @@ export function registerCloudComputerPortal(
             personalLinuxStatus(state.computer.workspace).pending))) ||
       (state.kind === "offer" && state.deletion && !state.deletion.storedBackupDataRemovedAt)
     )
-      void reply.header("refresh", String(cloudComputerPreparingRefreshSeconds));
+      void reply.header(
+        "refresh",
+        reply.request.routeOptions.url === cloudComputerCancelPortalPath
+          ? `${cloudComputerPreparingRefreshSeconds}; url=${cloudComputerPortalPath}`
+          : String(cloudComputerPreparingRefreshSeconds),
+      );
     return sendBrowserPage(reply, {
       body: cloudComputerLandingBody({
         account: session ? pageAccount(session) : null,

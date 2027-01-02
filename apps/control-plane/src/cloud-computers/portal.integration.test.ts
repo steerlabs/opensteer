@@ -403,7 +403,7 @@ integration("Cloud Computer website pages", () => {
     );
   });
 
-  it.each(["unpaid", "during", "before", "stale"] as const)(
+  it.each(["unpaid", "during", "before", "stale", "offline"] as const)(
     "confirms cancellation against the shown renewal, payment %s",
     async (payment) => {
       const person = await signIn();
@@ -463,8 +463,17 @@ integration("Cloud Computer website pages", () => {
           subscriptions.set(id, paid);
           return "paid" as const;
         });
+      if (payment === "offline") stripe.subscription.mockRejectedValueOnce(new Error("No answer"));
       const response = await post(path, person, fields);
       expect(response.status).toBe(200);
+      if (payment === "offline") {
+        expect(response.body).toContain("We received your cancellation. It will finish shortly.");
+        expect(response.body).not.toContain("After 30 days unpaid");
+        expect(response.headers.get("refresh")).toBe("5; url=/cloud-computer");
+        await pass();
+        expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(id);
+        return;
+      }
       expect(response.body).toContain("Subscription canceled");
       if (payment === "unpaid") {
         expect(stripe.voidInvoice).toHaveBeenCalledWith("in_due");
