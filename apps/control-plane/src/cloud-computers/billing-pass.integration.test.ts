@@ -325,6 +325,16 @@ integration("the billing pass", () => {
     });
   });
 
+  it("resumes an owner-suspended computer only when the owner buys again", async () => {
+    const { id, account, deadline } = await failRenewal();
+    await cloud.mutate(id, "suspend", account.id);
+    f.now = deadline;
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({ ownerSuspended: true, state: "suspended" });
+    expect((await buy(account)).id).toBe(id);
+    expect(await row(id)).toMatchObject({ ownerSuspended: false, state: "active" });
+  });
+
   it("goes on past each one Stripe fails for", async () => {
     const pair = async () => [await buy(), await buy()] as const;
     const [gone, moved, paid] = [await pair(), await pair(), await pair()];

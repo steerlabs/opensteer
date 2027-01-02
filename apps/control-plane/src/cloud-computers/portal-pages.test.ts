@@ -16,6 +16,7 @@ import {
   cloudComputerStartBody,
   cloudComputerUnavailableBody,
   zoneWordsScript,
+  renewalNotice,
 } from "./portal-pages.js";
 
 const plan = {
@@ -90,6 +91,24 @@ describe("Cloud Computer website pages", () => {
       expect(ordinary).toContain("Opensteer on your Mac or PC");
       expect(ordinary).not.toContain("Please use the website for now.");
     }
+  });
+
+  it("distinguishes a card retry from buying again when the owner suspended the computer", () => {
+    const suspended = {
+      id,
+      egress: "assigned",
+      status: "suspended",
+      reason: "Suspended by you.",
+      reasonCode: "cloud-computer-owner-suspended",
+      renewalFailed: true,
+    } as const;
+    const notice = renewalNotice({ ...suspended, billingGraceUntil: "2027-01-09T00:05:00.000Z" });
+    expect(notice).toContain("January 9, 2027 at 00:05 UTC");
+    expect(notice).toContain("stays off until you resume it");
+    expect(notice).not.toContain("will pause");
+    expect(renewalNotice({ ...suspended, canResubscribe: true })).toContain(
+      "Buying again also resumes it.",
+    );
   });
 
   it("names no price and no billing for a computer that was given", () => {

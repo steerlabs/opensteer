@@ -1274,7 +1274,14 @@ export class CloudComputerStore {
             billingCancelRequested: false,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
-            ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
+            // Buying again asks to turn this computer on. An automatic retry never does.
+            ownerSuspended: false,
+            ...transition(
+              existing,
+              desiredState({ ...existing, ownerSuspended: false }, billing),
+              now,
+              this.#stableMs,
+            ),
             updatedAt: now,
           })
           .executeTakeFirst();
