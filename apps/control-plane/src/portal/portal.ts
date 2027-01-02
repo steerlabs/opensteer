@@ -16,6 +16,7 @@ import {
   cloudComputerPortalPath,
   cloudComputerReason,
   renewalNotice,
+  renewalWarningBody,
   cloudComputerSetupBody,
   setupProgress,
 } from "../cloud-computers/portal-pages.js";
@@ -417,6 +418,16 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     if (await beforeStart(accountId)) return reply.redirect(cloudComputerAgreePortalPath, 303);
     const { computers, destination } = await destinationFor(accountId);
     const account = signedIn(session);
+    const warning = computers?.find(
+      (computer) => computer.billingGraceUntil && computer.status !== "suspended",
+    );
+    if (warning && !Object.hasOwn(request.query ?? {}, "continue")) {
+      return sendBrowserPage(reply, {
+        body: renewalWarningBody({ ...account, accountHref: portalAccountPath }, warning),
+        fonts,
+        title: "Cloud Computer renewal · Opensteer",
+      });
+    }
     switch (destination.kind) {
       case "where":
         return renderWhere(request, reply, session, accountId);
@@ -684,6 +695,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     return sendBrowserPage(reply, {
       body: deleteAccountBody({
         action: portalDeleteAccountPath,
+        billingNotice: renewalNotice(live[0]),
         computers: owned
           .filter(
             (deployment) =>

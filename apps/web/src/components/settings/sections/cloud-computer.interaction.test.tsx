@@ -1390,6 +1390,34 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(bridge.select).not.toHaveBeenCalled();
   });
 
+  it("shows a failed renewal with the UTC deadline and a link to the Account", async () => {
+    const account = scene("ready");
+    const current = await account.read();
+    if (!current.ok) throw new Error("Expected active Account");
+    const computer = current.data.computers[0]!;
+    vi.spyOn(account, "read").mockResolvedValue({
+      ...current,
+      data: {
+        ...current.data,
+        computers: [
+          {
+            ...computer,
+            renewalFailed: true,
+            billingGraceUntil: "2027-01-09T00:05:00.000Z",
+          },
+        ],
+      },
+    });
+    const bridge = bridgeFor(account);
+    const page = await mount(bridge);
+    expect(page.textContent).toContain("Renewal failed.");
+    expect(page.textContent).toContain("00:05 UTC");
+    await act(async () => button(page, "Account").click());
+    expect(bridge.openExternalUrl).toHaveBeenLastCalledWith({
+      url: "https://app.opensteer.example/account",
+    });
+  });
+
   it("opens billing on the Opensteer website", async () => {
     const bridge = bridgeFor(scene("ready"));
     const page = await mount(bridge);

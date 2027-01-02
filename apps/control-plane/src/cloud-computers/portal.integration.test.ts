@@ -465,7 +465,31 @@ integration("Cloud Computer website pages", () => {
     },
   );
 
-  it("shows the renewal deadline and card link until payment, then clears them", async () => {
+  it("warns before opening a running computer and clears the warning after payment", async () => {
+    const person = await signIn();
+    const request = randomUUID();
+    await complete(person.id, request);
+    const [computer] = await cloud.listForAccount(person.id);
+    await heardHome(computer!.id, person.id);
+    const id = `sub_${request.replaceAll("-", "")}`;
+    const current = subscriptions.get(id)!;
+    subscriptions.set(id, { ...current, status: "past_due" });
+    const pass = () =>
+      cloud.reconcileBilling((error) => {
+        throw error;
+      });
+    await pass();
+    const warning = await page("/", person);
+    expect(warning.body).toContain('href="/?continue">Continue');
+    expect(warning.body).toContain("Confirm cancellation");
+    expect((await page("/?continue", person)).body).not.toContain('href="/?continue"');
+    subscriptions.set(id, current);
+    await pass();
+    for (const path of ["/", "/account", "/cloud-computer"])
+      expect((await page(path, person)).body).not.toContain("renewal payment failed");
+  });
+
+  it("shows the renewal deadline in UTC and the end of charges after a pause", async () => {
     const person = await signIn();
     const request = randomUUID();
     await complete(person.id, request);
@@ -477,10 +501,14 @@ integration("Cloud Computer website pages", () => {
         throw error;
       });
     await pass();
-    for (const path of ["/account", "/cloud-computer"]) {
+    const until = new Date((await cloud.listForAccount(person.id))[0]!.billingGraceUntil!);
+    const day = until.toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
+    for (const path of ["/", "/account", "/cloud-computer", portalDeleteAccountPath]) {
       const { body } = await page(path, person);
       expect(body).toContain("renewal payment failed");
-      expect(body).toContain("Your card may be tried again until");
+      expect(body).toContain(
+        `Your card may be tried again until ${day} at ${until.toISOString().slice(11, 16)} UTC`,
+      );
       expect(body).toContain('href="/cloud-computer/billing">Update card');
     }
     await database
@@ -490,6 +518,9 @@ integration("Cloud Computer website pages", () => {
       .execute();
     await pass();
     expect((await page("/cloud-computer", person)).body).toContain("Nothing has been deleted");
+    const stopped = await page("/", person);
+    expect(stopped.body).toContain("Nothing has been deleted");
+    expect(stopped.body).not.toContain('href="/?continue"');
     const paused = await page("/account", person);
     expect(paused.body).toContain("no more charges");
     expect(paused.body).toContain("new billing period on the same computer");

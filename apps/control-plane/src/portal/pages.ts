@@ -1109,6 +1109,7 @@ export function portalRestartBody(signInHref: string): string {
 }
 
 export function deleteAccountBody(input: {
+  readonly billingNotice?: string;
   readonly action: string;
   readonly computers: readonly string[];
   /** Ties the button to the sign-in this page was shown to; see `deleteConfirmation`. */
@@ -1205,7 +1206,7 @@ export function deleteAccountBody(input: {
   return frame({
     title: "Delete your Opensteer account?",
     description: `This permanently deletes ${input.email}. It can’t be undone.`,
-    content: `${again}<ul class="facts">${facts.join("")}</ul>${exportHint}<form id="delete-account" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="confirm" value="${escapeHtml(input.confirm)}"></form>`,
+    content: `${input.billingNotice ?? ""}${again}<ul class="facts">${facts.join("")}</ul>${exportHint}<form id="delete-account" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="confirm" value="${escapeHtml(input.confirm)}"></form>`,
     foot: {
       start: identity({ email: input.email }),
       end: `<a class="btn btn--ghost" href="${escapeHtml(input.keepHref)}">Keep account</a><button class="btn btn--destructive" form="delete-account" type="submit">Delete account</button>`,

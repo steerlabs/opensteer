@@ -206,6 +206,18 @@ export function renewalNotice(computer?: CloudComputerView): string {
   return `<div class="alert" role="alert"><p class="alert__title">Your Cloud Computer renewal payment failed.</p><p class="lead">${escapeHtml(detail)}</p>${actions}</div>`;
 }
 
+export function renewalWarningBody(
+  account: CloudComputerPageAccount,
+  computer: CloudComputerView,
+): string {
+  return page({
+    account,
+    title: "Cloud Computer renewal",
+    description: "You can keep using your computer while you resolve the payment.",
+    content: `${renewalNotice(computer)}<a class="btn btn--block" href="/?continue">Continue</a>`,
+  });
+}
+
 function note(text: string | null): string {
   return text ? `<p class="lead" role="status">${escapeHtml(text)}</p>` : "";
 }
