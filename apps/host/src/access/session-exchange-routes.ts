@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   anonymousClientAddress as sessionExchangeClientAddress,
   forwardingProxy,
@@ -19,7 +19,7 @@ import {
 } from "@opensteer/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { copyResponseHeaders } from "../identity/identity-routes.js";
-import { apiRead } from "@opensteer/shared/browserCookies";
+import { apiRead, writeCookies } from "@opensteer/shared/browserCookies";
 import type {
   PersonalRemoteAccessService,
   PersonalRemoteSessionExchange,
@@ -29,8 +29,15 @@ import type {
  * Goes on to the page itself. What the person wrote on the website while their computer was made
  * comes behind the `#` of this address, which only their browser reads, and goes on with them.
  */
+const returnHome = `try{
+ const path=sessionStorage.getItem("opensteer:bookmark");
+ sessionStorage.removeItem("opensteer:bookmark");
+ if(path){
+   const page=new URL(path,location.origin);
+   if(page.origin===location.origin) { location.replace(page.href); return; }
+ }
+}catch{}`;
 const openHome = 'location.replace("/"+(location.hash.startsWith("#job=")?location.hash:""))';
-const openHomeSource = `'sha256-${createHash("sha256").update(openHome).digest("base64")}'`;
 
 /** Bounds the one exchange body: the largest arm carries a signed grant and a
  * signed route envelope, nothing that grows with deployment size. */
@@ -64,6 +71,7 @@ type SessionExchangeArm = (
 ) => Promise<PersonalRemoteSessionExchange>;
 
 export interface SessionExchangeDependencies {
+  readonly retryPortal?: string | undefined;
   readonly personalRemoteAccess?:
     | Pick<
         PersonalRemoteAccessService,
@@ -118,6 +126,11 @@ export function registerSessionExchangeRoute(
   const arms = availableSessionExchangeArms(dependencies);
   const personal = dependencies.personalRemoteAccess;
   if (arms.size === 0 || !personal) return;
+  // A grant is still redeemed once. Only delivery to this browser can be repeated.
+  const openings = new Map<
+    string,
+    { cookie: string; origin: string; result: Promise<Headers | null> }
+  >();
   app.get(sessionExchangePath, apiRead(), async (request, reply) =>
     reply.header("cache-control", "no-store").send(
       SessionStandingSchema.parse({
@@ -149,13 +162,36 @@ export function registerSessionExchangeRoute(
       const userAgent =
         typeof request.headers["user-agent"] === "string" ? request.headers["user-agent"] : null;
       if (media === "application/x-www-form-urlencoded") {
+        const form = parseSessionExchangeForm(request.body);
+        if ("finish" in form) {
+          if (!dependencies.retryPortal) throw invalidSessionExchangeForm();
+          const entry = openings.get(form.finish);
+          if (
+            !entry ||
+            requestOrigin !== entry.origin ||
+            routeOrigin !== entry.origin ||
+            !request.headers.cookie?.split(/; */u).includes(entry.cookie)
+          )
+            return reply.code(403).send();
+          const headers = await entry.result;
+          if (!headers || !openings.has(form.finish)) return reply.code(403).send();
+          copyResponseHeaders(reply, headers);
+          writeCookies(
+            reply,
+            `__Host-opensteer.open.${form.finish}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`,
+          );
+          return reply.header("cache-control", "no-store").code(204).send();
+        }
+        const { grant, wake } = form;
+        if (wake && !dependencies.retryPortal) throw invalidSessionExchangeForm();
         const credential: BrowserAccountConnectGrantCredential = {
-          grant: AccountHostSessionGrantSchema.parse(parseSessionExchangeForm(request.body).grant),
+          grant: AccountHostSessionGrantSchema.parse(grant),
           kind: "account-connect-grant",
         };
         const arm = arms.get("account-connect-grant");
         if (!arm) throw unavailableArm("account-connect-grant");
-        const result = await arm(credential, {
+        if (wake && dependencies.retryPortal && openings.size >= 64) return reply.code(503).send();
+        const result = arm(credential, {
           clientAddress,
           delivery: "cookie",
           requestOrigin,
@@ -163,14 +199,64 @@ export function registerSessionExchangeRoute(
           surface: "browser",
           userAgent,
         });
-        copyResponseHeaders(reply, result.headers);
+        const navigation =
+          request.headers["sec-fetch-mode"] === "navigate" &&
+          request.headers["sec-fetch-dest"] === "document";
+        if (
+          navigation &&
+          wake &&
+          routeOrigin &&
+          requestOrigin &&
+          requestOrigin === dependencies.retryPortal
+        ) {
+          const id = randomBytes(16).toString("hex");
+          const cookie = `__Host-opensteer.open.${id}=${randomBytes(32).toString("hex")}`;
+          openings.set(id, {
+            cookie,
+            origin: routeOrigin,
+            result: result.then(
+              (r) => r.headers,
+              () => null,
+            ),
+          });
+          setTimeout(() => openings.delete(id), 60_000).unref();
+          writeCookies(reply, `${cookie}; Max-Age=60; Path=/; HttpOnly; Secure; SameSite=Strict`);
+          const script = `(async()=>{
+            for(let i=0;i<8;i++){
+              try{
+                const response=await fetch("${sessionExchangePath}",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:"finish=${id}",redirect:"error"});
+                if(response.status===204){
+                  try{sessionStorage.setItem("homeWake","${wake}")}catch{}
+                  ${returnHome}${openHome};return
+                }
+                if(response.status<500)break;
+              }catch{}
+              await new Promise(done=>setTimeout(done,1000));
+            }
+            document.getElementById("status").textContent="Couldn’t finish connecting. Open Opensteer again from your Account.";
+          })()`;
+          return reply
+            .header("cache-control", "no-store")
+            .header("referrer-policy", "no-referrer")
+            .header(
+              "content-security-policy",
+              `default-src 'none'; connect-src 'self'; script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+            )
+            .type("text/html; charset=utf-8")
+            .send(
+              `<!doctype html><title>Opening Opensteer</title><p id="status">Still connecting. Leave this tab open and Opensteer will try again.</p><script>${script}</script>`,
+            );
+        }
+        copyResponseHeaders(reply, (await result).headers);
         // A redirect keeps the Account's cross-site Fetch Metadata. The Home then
         // serves Standard even to someone who chose a custom interface. Finish a
         // top-level sign-in here so the Home opens its own page with its new cookie.
-        if (
-          request.headers["sec-fetch-mode"] === "navigate" &&
-          request.headers["sec-fetch-dest"] === "document"
-        ) {
+        if (navigation) {
+          const script =
+            wake && dependencies.retryPortal && requestOrigin === dependencies.retryPortal
+              ? `(()=>{try{sessionStorage.setItem("homeWake","${wake}")}catch{}${returnHome}${openHome}})()`
+              : openHome;
+          const openHomeSource = `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
           return reply
             .header("cache-control", "no-store")
             .header("referrer-policy", "no-referrer")
@@ -180,7 +266,7 @@ export function registerSessionExchangeRoute(
             )
             .type("text/html; charset=utf-8")
             .send(
-              `<!doctype html><script>${openHome}</script><noscript><meta http-equiv="refresh" content="0; url=/"></noscript><title>Opening Opensteer</title><a href="/">Open Opensteer</a>`,
+              `<!doctype html><script>${script}</script><noscript><meta http-equiv="refresh" content="0; url=/"></noscript><title>Opening Opensteer</title><a href="/">Open Opensteer</a>`,
             );
         }
         return reply.header("cache-control", "no-store").redirect("/", 303);
@@ -259,7 +345,9 @@ function badContentType(): OpensteerError {
   });
 }
 
-function parseSessionExchangeForm(body: unknown): { readonly grant: string } {
+function parseSessionExchangeForm(
+  body: unknown,
+): { finish: string } | { grant: string; wake: string | null } {
   if (!Buffer.isBuffer(body) || body.byteLength > maximumSessionExchangeBodyBytes) {
     throw invalidSessionExchangeForm();
   }
@@ -274,10 +362,17 @@ function parseSessionExchangeForm(body: unknown): { readonly grant: string } {
     });
   }
   const form = new URLSearchParams(serialized);
-  if ([...form.keys()].some((key) => key !== "grant") || form.getAll("grant").length !== 1) {
+  const finish = form.get("finish");
+  if (finish && form.size === 1 && /^[a-f0-9]{32}$/u.test(finish)) return { finish };
+  const wake = form.get("wake");
+  if (
+    (wake !== null && (!/^[a-f0-9]{64}$/u.test(wake) || form.getAll("wake").length !== 1)) ||
+    [...form.keys()].some((key) => key !== "grant" && key !== "wake") ||
+    form.getAll("grant").length !== 1
+  ) {
     throw invalidSessionExchangeForm();
   }
-  return { grant: form.get("grant") ?? "" };
+  return { grant: form.get("grant") ?? "", wake };
 }
 
 function invalidSessionExchangeForm(): OpensteerError {

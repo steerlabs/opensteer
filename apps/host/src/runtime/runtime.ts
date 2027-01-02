@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { writeFile, rm } from "node:fs/promises";
+import { idleCycle, idleStatus, recoverHome } from "./home-idle.js";
+import { homeDeadline, homeRecovery } from "./home-demand.js";
 import { visualTools } from "../visuals/tools.js";
 import { classifyHomeAuthFailure, ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
@@ -6256,12 +6260,34 @@ export async function createHostRuntime(
       agentHome: async () => (await homeWithAgents()).path,
       migrations: await homeMigrationNames(),
     });
+    const idleEnabled =
+      config.managedHome?.personalLinux &&
+      (process.env.OPENSTEER_IDLE_HOME === "all" ||
+        process.env.OPENSTEER_IDLE_HOME === deployment.id);
+    let lastUse = Date.now();
+    const passiveSockets = new WeakSet<object>();
     const app = await createHostServer(
       {
         ...administrationServices,
         fetch: fetchUntil(stopping.signal),
         superseded: () => leaseKeeper?.superseded === true,
         sealedHome,
+        ...(idleEnabled
+          ? {
+              retryPortal: config.portalOrigin?.origin,
+              idleClient: (passive: object | null) => {
+                // Older apps wake on directory refresh. Only open windows need to keep the Home up.
+                if (passive) {
+                  passiveSockets.add(passive);
+                  return;
+                }
+                lastUse = Date.now();
+                void rm(resolve(dataDirectory, "idle-update-until"), { force: true }).catch(
+                  reportMutationFailure,
+                );
+              },
+            }
+          : {}),
         exportArchive: (output) =>
           exportDeployment(config, output, {
             quiesced: false,
@@ -6925,9 +6951,10 @@ export async function createHostRuntime(
     if (!leaseKeeper?.superseded) browserProfileSeeder?.wake();
     // A Cloud Computer is reached at its Opensteer's stable address the way a Mac is: through
     // the Connect route, whose connector runs here beside the Host instead of in the Mac app.
-    managedConnector =
+    const makeConnector = () =>
       config.managedHome && personalRemoteAccess
         ? new ManagedConnector({
+            sleeping: !!idleEnabled,
             remoteAccess: personalRemoteAccess,
             // Never in the Home's data: the token is this computer's alone and must not travel
             // with a move.
@@ -6941,6 +6968,7 @@ export async function createHostRuntime(
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
         : undefined;
+    managedConnector = makeConnector();
     managedClaimer =
       managedHomeClaim && config.managedHome
         ? new ManagedHomeClaimer({
@@ -7099,6 +7127,141 @@ export async function createHostRuntime(
     });
     deadlines.start();
     await commitPersonalMutation(database, async () => undefined);
+    if (
+      config.managedHome?.personalLinux &&
+      managedConnector &&
+      leaseKeeper &&
+      (idleEnabled || (await homeRecovery(database)))
+    ) {
+      const keeper = leaseKeeper;
+      const sleeping = resolve(dataDirectory, "idle-sleep");
+      const permit = resolve(dataDirectory, "idle-update-until");
+      const withdraw = () => rm(permit, { force: true }).catch(reportMutationFailure);
+      const ask = async (kind: string, token: string, due?: number | null) => {
+        const reply = await mainComputerAccount.idle(kind, token, due);
+        if (kind === "arm" && reply.phase !== "armed")
+          await status([reply.updateUntil ? "update" : "Account hold"]);
+        if (
+          reply.phase === "open" &&
+          reply.updateUntil &&
+          reply.updateUntil > Date.now() &&
+          (kind === "arm" || kind === "update" || kind === "ready" || kind === "reopened")
+        )
+          await writeFile(permit, String(Math.floor(reply.updateUntil / 1000)) + "\n");
+        return reply;
+      };
+      let inFlight = 0;
+      app.server.on("request", (req, res) => {
+        if (req.url === "/ready" || req.url === "/healthz") return;
+        inFlight++;
+        res.once("close", () => {
+          inFlight--;
+          if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+            lastUse = Date.now();
+            if (existsSync(permit)) void withdraw();
+          }
+        });
+      });
+      const pause = () =>
+        new Promise<void>((resolve, reject) => {
+          if (hostClosing || keeper.superseded) return reject(new Error("Host closing"));
+          setTimeout(resolve, 1000).unref();
+        });
+      const busy = () => [
+        ...(hostClosing || keeper.superseded ? ["closing"] : []),
+        ...(existsSync(resolve(dataDirectory, "idle-updating")) ? ["update"] : []),
+        ...(inFlight ? ["request"] : []),
+        ...([...app.websocketServer.clients].some((socket) => !passiveSockets.has(socket))
+          ? ["window"]
+          : []),
+        ...(sealedHome.running() || sealedHome.sealed() ? ["transfer"] : []),
+        ...(passwordSignIns.nextDeadline() ? ["sign in"] : []),
+        ...(Date.now() - lastUse < 900000 ? ["recent use"] : []),
+      ];
+      let lastReasons: string | undefined;
+      const status = async (reasons: string[]) => {
+        const line = idleStatus(reasons);
+        if (line === lastReasons) return;
+        await writeFile(resolve(dataDirectory, "idle-reasons"), line);
+        lastReasons = line;
+      };
+      const deadline = async (): Promise<number | null | false> => {
+        const reasons = busy();
+        if (!reasons.length) await notificationDispatcher?.drain();
+        const due = await homeDeadline(database, config.databaseUrl, reasons, true, (id) =>
+          runners.isAvailable(id),
+        );
+        if (due !== false && reasons.length && !busy().length)
+          await ask("update", randomUUID(), due);
+        else if (due === false && reasons.some((r) => r !== "recent use") && existsSync(permit))
+          await withdraw();
+        reasons.push(...busy());
+        await status(reasons);
+        return reasons.length || busy().length ? false : due;
+      };
+      let finish: (() => Promise<boolean>) | undefined;
+      const reopen = () => {
+        if (hostClosing || keeper.superseded) return;
+        const previous = managedConnector;
+        managedConnector = makeConnector();
+        managedConnector?.start(previous);
+        lastUse = Date.now();
+      };
+      let starting = true;
+      const check = async () => {
+        if (hostClosing || keeper.superseded) return;
+        try {
+          if (finish) {
+            if (await finish()) finish = undefined;
+            return;
+          }
+          // A new process cannot be the one that asked for a suspend.
+          if (starting) {
+            if (idleEnabled) await homeRecovery(database, true);
+            await recoverHome({
+              ask,
+              pause,
+              renew: () => keeper.renewAfterSleep(),
+              ready: () => !!managedConnector?.ready,
+              wake: () => deadlines?.wake(),
+            });
+            if (!idleEnabled) {
+              await status([]);
+              await homeRecovery(database, false);
+            }
+            starting = false;
+          }
+          if (idleEnabled && managedConnector?.ready) {
+            finish = await idleCycle({
+              mark: () => writeFile(sleeping, ""),
+              deadline,
+              close: async () => {
+                await managedConnector!.close();
+                if ("closeIdleConnections" in app.server) app.server.closeIdleConnections();
+              },
+              ask,
+              reopen,
+              ready: () => !!managedConnector?.ready,
+              renew: () => keeper.renewAfterSleep(),
+              resumeWork: async () => {
+                wakeMainComputerWork();
+                deadlines?.wake();
+                await pluginService?.start().catch(() => undefined);
+              },
+              pause,
+            });
+          }
+        } catch {
+          if (!finish) starting = true;
+          await status(["check unavailable"]).catch(reportMutationFailure);
+        } finally {
+          if (!finish) await rm(sleeping, { force: true }).catch(reportMutationFailure);
+          if ((idleEnabled || starting) && !hostClosing && !keeper.superseded)
+            setTimeout(() => void check(), finish ? 1000 : starting ? 3000 : 30000).unref();
+        }
+      };
+      void check();
+    }
 
     return {
       kind: "personal",

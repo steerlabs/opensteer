@@ -53,6 +53,7 @@ import { RunMemory } from "../workers/run-memory.js";
 import {
   liveFolderNotice,
   pccRunReturnsNamedFiles,
+  plannedComputer,
   sharedComputerEnvironment,
   sharedComputerNotice,
   keepEnvironment,
@@ -5922,7 +5923,12 @@ export class RunnerRuntime {
             diskNotice,
             // Codex reads only in this mode, and elsewhere each command waits for the person.
             shared &&
-              sharedComputerNotice(shared.enabled(), pccRunReturnsNamedFiles(), liveFolderNotice()),
+              sharedComputerNotice(
+                shared.enabled(),
+                pccRunReturnsNamedFiles(),
+                liveFolderNotice(),
+                plannedComputer(),
+              ),
             pluginNotice,
           ]
             .filter(Boolean)

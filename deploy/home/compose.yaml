@@ -108,6 +108,7 @@ services:
     oom_score_adj: -500
     image: ${OPENSTEER_HOME_HOST_IMAGE:?Host image required}
     environment:
+      OPENSTEER_IDLE_HOME: ${OPENSTEER_IDLE_HOME:-}
       OPENSTEER_DEPLOYMENT_KIND: personal
       OPENSTEER_MODE: production
       OPENSTEER_BIND_ADDRESS: 127.0.0.1

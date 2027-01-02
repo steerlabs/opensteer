@@ -16,6 +16,7 @@ afterEach(async () => {
 async function connector(
   credential: { tunnelToken: string } | null,
   script = () => "setInterval(() => {}, 1000)",
+  sleeping = false,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-connector-"));
   directories.push(directory);
@@ -27,18 +28,26 @@ async function connector(
     publishManagedProjection: vi.fn(async () => undefined),
   };
   const readiness = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+  const errors: unknown[] = [];
+  let memoryOnly = false;
   const subject = new ManagedConnector({
+    sleeping,
     directory,
     localOrigin: "http://127.0.0.1:4100",
     onEnded: (ending) => endings.push(ending),
     onError: (error) => {
-      throw error;
+      if (sleeping) errors.push(error);
+      else throw error;
     },
     remoteAccess: remoteAccess as unknown as ConstructorParameters<
       typeof ManagedConnector
     >[0]["remoteAccess"],
     fetch: readiness,
-    spawn: ((_binary: string, args: readonly string[]) => {
+    spawn: ((_binary: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+      memoryOnly =
+        !!options.env.TUNNEL_TOKEN &&
+        !args.includes("--token-file") &&
+        !args.includes(options.env.TUNNEL_TOKEN);
       launches.push([...args]);
       const child = spawn(process.execPath, ["-e", script()], {
         stdio: "ignore",
@@ -47,7 +56,17 @@ async function connector(
       return child;
     }) as unknown as typeof spawn,
   });
-  return { children, directory, endings, launches, readiness, remoteAccess, subject };
+  return {
+    children,
+    directory,
+    endings,
+    launches,
+    readiness,
+    remoteAccess,
+    subject,
+    errors,
+    memoryOnly: () => memoryOnly,
+  };
 }
 
 describe("ManagedConnector", () => {
@@ -188,4 +207,69 @@ describe("ManagedConnector", () => {
     await subject.close();
     expect(endings).toEqual([]);
   });
+});
+
+it("reopens the same Home from memory while Account cannot issue or publish", async () => {
+  const before = await connector({ tunnelToken: "fixture" }, undefined, true);
+  const after = await connector(null, undefined, true);
+  try {
+    await before.subject.tick();
+    await before.subject.close();
+    after.remoteAccess.ensureManagedConnect.mockRejectedValue(Error("away"));
+    after.remoteAccess.publishManagedProjection.mockRejectedValue(Error("away"));
+    after.subject.start(before.subject);
+    await vi.waitFor(() => expect(after.launches).toHaveLength(1));
+    expect(after.remoteAccess.ensureManagedConnect).not.toHaveBeenCalled();
+    expect(before.memoryOnly() && after.memoryOnly()).toBe(true);
+    for (const c of [before, after])
+      await expect(stat(join(c.directory, "tunnel-token"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    expect(after.subject.ready).toBe(false);
+    after.remoteAccess.publishManagedProjection.mockResolvedValue(undefined);
+    after.subject.linked();
+    await vi.waitFor(() => expect(after.subject.ready).toBe(true));
+    expect(after.launches).toHaveLength(1);
+  } finally {
+    await before.subject.close();
+    await after.subject.close();
+  }
+});
+
+it("reports a refused sleeping route without its contents and asks for fresh material", async () => {
+  const before = await connector({ tunnelToken: "fixture" }, undefined, true);
+  const after = await connector({ tunnelToken: "replacement" }, () => "process.exit(1)", true);
+  try {
+    await before.subject.tick();
+    await before.subject.close();
+    after.readiness.mockResolvedValue(new Response(null, { status: 503 }));
+    after.subject.start(before.subject);
+    await vi.waitFor(() => expect(after.errors.map(String).join(" ")).toMatch(/saved route/i), {
+      timeout: 3000,
+    });
+    expect(after.errors.map(String).join(" ")).not.toContain("fixture");
+    await vi.waitFor(() => expect(after.remoteAccess.ensureManagedConnect).toHaveBeenCalledOnce());
+  } finally {
+    await before.subject.close();
+    await after.subject.close();
+  }
+});
+
+it("stops the sleeping line even when the last Account publication never settles", async () => {
+  const c = await connector({ tunnelToken: "fixture" }, undefined, true);
+  const publication = Promise.withResolvers<undefined>();
+  await c.subject.tick();
+  try {
+    c.remoteAccess.publishManagedProjection.mockReturnValueOnce(publication.promise);
+    c.subject.start();
+    await vi.waitFor(() =>
+      expect(c.remoteAccess.publishManagedProjection).toHaveBeenCalledTimes(2),
+    );
+    const closing = c.subject.close();
+    await vi.waitFor(() => expect(c.children[0]?.signalCode).toBe("SIGTERM"));
+    await closing;
+  } finally {
+    publication.resolve(undefined);
+    await c.subject.close();
+  }
 });

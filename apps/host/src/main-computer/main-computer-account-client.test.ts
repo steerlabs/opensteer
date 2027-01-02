@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { hostOffersCloudComputerHeader } from "@opensteer/control-plane-protocol/main-computer";
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AccountUnreachable } from "../access/account-directory-client.js";
 import { signHostDiscovery, signMainComputerTransferProof } from "../identity/host-keys.js";
 import {
@@ -59,6 +59,23 @@ const json = (value: unknown, status = 200) =>
   });
 
 describe("MainComputerAccountClient", () => {
+  it("accepts a wake answer from an Account five seconds away", async () => {
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        ms <= 5100 ? AbortSignal.abort() : new AbortController().signal,
+      );
+    try {
+      const { account } = client((_url, init) => {
+        init.signal?.throwIfAborted();
+        return json({ phase: "wake", token: "held" });
+      });
+      expect(await account.idle("poll", "held")).toEqual({ phase: "wake", token: "held" });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("renews the lease with the Host credential at the contract's path", async () => {
     const { account, requests } = client(() =>
       json({ status: "current", epoch: 1, leaseSeconds: 3600, leaseGeneration: 1, transfer: null }),

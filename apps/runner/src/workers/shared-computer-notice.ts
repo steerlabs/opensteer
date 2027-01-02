@@ -1,4 +1,12 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { HarnessId } from "@opensteer/core";
 
@@ -12,6 +20,11 @@ export function pccRunReturnsNamedFiles(tools = "/opt/opensteer-pcc"): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether this computer has a monthly plan, so its size cannot be changed with `pcc size`. */
+export function plannedComputer(file = "/run/opensteer-pcc/planned"): boolean {
+  return existsSync(file);
 }
 
 /** More would crowd out what else an agent is told about its computers. */
@@ -79,6 +92,7 @@ export function sharedComputerNotice(
   workers: boolean,
   returnsNamedFiles: boolean,
   liveFolder?: string,
+  planned = false,
 ): string {
   return [
     "The person may have closed the page. Decide small things yourself and say what you decided; ask only what only they can answer.",
@@ -92,7 +106,7 @@ export function sharedComputerNotice(
     'There is no screen here, and other agents have their own running. If a program needs a window, start yours: `N=$((RANDOM+10000)); Xvfb :$N -screen 0 1280x800x24 & echo "DISPLAY=:$N, process $!"`. Later commands do not know `$N`: write the numbers out. End only yours: `kill PROCESS`.',
     "`docker` needs `sudo`. Check `df -h /` before large writes. If full, show `du -xh -d1 ~` and ask before deleting.",
     // What it answers says the price, when it takes effect, and to tell the person.
-    "Over 20 agents at once? First `pcc size big`.",
+    planned ? undefined : "Over 20 agents at once? First `pcc size big`.",
   ]
     .filter(Boolean)
     .join(" ");

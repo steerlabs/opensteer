@@ -28,10 +28,11 @@ const present =
 const unfinishedWorkflows =
   "EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_workflow_runs WHERE status IN ('queued', 'running'))";
 // `refused`: nothing of the plugins in $1 is due. Whatever of theirs is already open still ends.
-const demand = (refused: boolean) => {
+const demand = (refused: boolean, home = false) => {
   const of = (app: string) => (refused ? ` AND NOT ${app} = ANY($1::text[])` : "");
   return `SELECT
   ${unfinishedWorkflows}
+  ${home ? "OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_webhook_sources)" : ""}
   OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_schedules WHERE active_run IS NOT NULL)
   OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_scheduled_runs WHERE status IN ('running', 'ready'))
   AS busy,
@@ -59,13 +60,14 @@ async function readEngineState<T>(
 export async function engineDemand(
   databaseUrl: string,
   refused: readonly string[] = [],
+  home = false,
 ): Promise<EngineDemand> {
   return readEngineState(databaseUrl, async (client) => {
     if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present)
       return { busy: false, dueInMs: null };
     const row = (
       await client.query<{ busy: boolean; due_in_ms: string | null }>(
-        demand(refused.length > 0),
+        demand(refused.length > 0, home),
         refused.length ? [refused] : undefined,
       )
     ).rows[0];

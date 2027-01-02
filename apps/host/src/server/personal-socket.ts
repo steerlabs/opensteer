@@ -66,6 +66,7 @@ function partsOf(text: string, length: number): string[] {
 
 export function attachPersonalSocket(options: {
   socket: WebSocket;
+  onAttach?: (passive: boolean) => void;
   logFailure: (error: unknown) => void;
   authenticated: AuthenticatedHostSession;
   /** The website sign-in behind a browser's session: the hub holds its tab with it. */
@@ -287,6 +288,7 @@ export function attachPersonalSocket(options: {
       if (message.type === "client.attach") {
         if (attached) throw new Error("Already attached");
         attached = true;
+        options.onAttach?.(message.notificationsOnly === true);
         if (message.notificationsOnly) {
           sync.attach(message);
           return;

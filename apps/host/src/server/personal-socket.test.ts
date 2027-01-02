@@ -44,7 +44,9 @@ function attach(
   const closeSession = vi.fn();
   const socket = new FakeSocket();
   const registerConnection = vi.fn<RealtimeHub["registerConnection"]>(() => () => {});
+  const attached = vi.fn();
   attachPersonalSocket({
+    onAttach: attached,
     socket: socket as unknown as WebSocket,
     logFailure: () => {},
     authenticated: {
@@ -67,7 +69,7 @@ function attach(
     ...(serves ? { serves } : {}),
     sendsParts,
   });
-  return { session, socket, closeSession, registerConnection };
+  return { session, socket, closeSession, registerConnection, attached };
 }
 
 it("attaches an app a release behind this Host, and tells one outside the window to update", () => {
@@ -185,4 +187,25 @@ it("closes a socket whose native access token ran out for a reconnect, never as 
   const [code, reason] = socket.close.mock.calls[0] as unknown as [number, string];
   expect(code).toBe(1001);
   expect(reason).not.toBe("Session ended");
+});
+
+it("distinguishes a notification listener from an active window after validation", () => {
+  for (const passive of [true, false]) {
+    const { socket, attached } = attach(minute, undefined, undefined, { minimum: 79, current: 81 });
+    socket.emit(
+      "message",
+      Buffer.from(
+        JSON.stringify({
+          type: "client.attach",
+          apiVersion: 81,
+          generation: 1,
+          interests: [],
+          installed: {},
+          ...(passive ? { notificationsOnly: true } : {}),
+        }),
+      ),
+      false,
+    );
+    expect(attached).toHaveBeenCalledWith(passive);
+  }
 });

@@ -95,6 +95,9 @@ case "${1:-}" in
     source "$release_dir/images.env"
     printf 'Version %s\n' "$OPENSTEER_HOME_VERSION"
     compose ps --all
+    if grep -Eq "^OPENSTEER_IDLE_HOME=['\"]?(dep_|all['\"]?$)" "$home_dir/config.env" 2>/dev/null; then
+      compose exec -T host sh -c 'cat "${OPENSTEER_HOST_DATA_DIR:-/var/lib/opensteer}/idle-reasons" 2>/dev/null' 2>/dev/null || true
+    fi
     if [[ -f "$home_dir/superseded" ]]; then
       echo 'Superseded (moved to another computer)'
     else

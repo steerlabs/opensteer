@@ -154,6 +154,79 @@ describe("registerSessionExchangeRoute", () => {
     await fixture.app.close();
   });
 
+  it("opens a Home without a wake permission with exactly the page it always had", async () => {
+    const fixture = await routeFixture({ personal: true });
+    try {
+      const page = await fixture.form(new URLSearchParams({ grant: accountGrant }).toString(), {
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
+      });
+      expect(page.body).not.toContain("sessionStorage");
+    } finally {
+      await fixture.app.close();
+    }
+  });
+  it("recovers a gateway timeout without exchanging the same portal grant twice", async () => {
+    const fixture = await routeFixture({ personal: true });
+    try {
+      const page = await fixture.form(
+        new URLSearchParams({ grant: accountGrant, wake: "b".repeat(64) }).toString(),
+        { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+      );
+      expect(page.body).toContain("Still connecting");
+      expect(page.body).not.toContain(accountGrant);
+      const cookie = String(page.headers["set-cookie"]).split(";")[0]!;
+      expect(page.headers["set-cookie"]).toContain("HttpOnly");
+      expect(page.body).not.toContain(cookie.split("=")[1]);
+      const replace = vi.fn();
+      const fetch = vi.fn(async (_url: string, options: { body: string }) => {
+        const form = (origin: string, value: string) =>
+          fixture.form(options.body, { origin, cookie: value });
+        expect((await form("https://other.test", cookie)).statusCode).toBe(403);
+        expect((await form("https://home.connect.test", "")).statusCode).toBe(403);
+        const result = await form("https://home.connect.test", cookie);
+        expect(String(result.headers["set-cookie"])).toContain("__Host-opensteer.session=");
+        expect(result.statusCode).toBe(204);
+        return new Response(null, { status: fetch.mock.calls.length === 1 ? 504 : 204 });
+      });
+      await runInNewContext(/<script>([\s\S]*?)<\/script>/u.exec(page.body)![1]!, {
+        location: { hash: "#job=one", replace },
+        fetch,
+        setTimeout: (next: () => void) => next(),
+        sessionStorage: { setItem: vi.fn() },
+        document: { getElementById: () => ({}) },
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(replace.mock.calls).toEqual([["/#job=one"]]);
+      expect(fixture.personal.exchangeAccountSessionGrant).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.app.close();
+    }
+  });
+
+  it("stores only the optional wake permission for this tab on a valid portal navigation", async () => {
+    const fixture = await routeFixture({ personal: true });
+    try {
+      const wake = "a".repeat(64);
+      const response = await fixture.form(
+        new URLSearchParams({ grant: accountGrant, wake }).toString(),
+        { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+      );
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain(wake);
+      expect(response.body).not.toContain(accountGrant);
+      expect(response.body).toContain("sessionStorage");
+      expect(
+        (
+          await fixture.form(
+            new URLSearchParams({ grant: accountGrant, wake: "<script>" }).toString(),
+          )
+        ).statusCode,
+      ).toBe(400);
+    } finally {
+      await fixture.app.close();
+    }
+  });
   it("finishes a portal navigation on the Home before opening the person's chosen interface", async () => {
     const fixture = await routeFixture({ personal: true });
     try {
@@ -327,6 +400,7 @@ async function routeFixture(options: {
     (_request, body, done) => done(null, body),
   );
   registerSessionExchangeRoute(app, {
+    retryPortal: "https://portal.test",
     personalRemoteAccess: options.personal ? (personal as never) : undefined,
   });
   installOpensteerErrorHandler(app);

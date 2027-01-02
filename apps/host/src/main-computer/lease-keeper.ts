@@ -148,6 +148,15 @@ export class MainComputerLeaseKeeper {
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** When the lease this process was granted runs out; null with none, or once it is over. */
   #leaseEnd: Moment | null = null;
+  #grants = 0;
+  #signedOut = false;
+
+  async renewAfterSleep() {
+    const before = this.#grants;
+    await this.renewNow();
+    if (this.#signedOut) return "signed-out" as const;
+    return this.#grants > before && !this.#superseded && !this.#closed && !this.#released;
+  }
   /** Which AI policy installation `#leaseEnd` owns; incremented before each `beforeAiLease`. */
   #aiTurn = 0;
   #leaseAiTurn = 0;
@@ -402,6 +411,7 @@ export class MainComputerLeaseKeeper {
     // Released by Sign out: only a Host started again after Sign in renews. Taken by a newer
     // start of this same Opensteer: asking for a new generation would take it back, and the two
     // would take it from each other forever; only starting this one again does.
+    if (refusal === "main-computer-signed-out") this.#signedOut = true;
     if (refusal === "main-computer-signed-out" || refusal === "main-computer-lease-ended")
       this.#released = true;
     if (refusal === "main-computer-lease-ended") this.#generation = null;
@@ -541,6 +551,7 @@ export class MainComputerLeaseKeeper {
         if (!row || this.#released || this.#closed) return null;
         const previous = this.#leaseEnd;
         this.#leaseEnd = end;
+        this.#grants++;
         if (preparedTurn !== undefined) this.#leaseAiTurn = preparedTurn;
         this.#ending = null;
         // Read only now: whatever looked for work after the last lease ran out saw it held.

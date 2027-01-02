@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { OpensteerError } from "@opensteer/core";
 import {
   HostLeaseReleaseRequestSchema,
@@ -89,6 +90,25 @@ export class MainComputerAccountClient implements MainComputerAccount {
     this.#accountIssuer =
       options.accountIssuer ?? (async () => (await options.accountLink())?.issuer ?? null);
     this.#fetch = options.fetch ?? globalThis.fetch;
+  }
+
+  async idle(kind: string, token: string, due?: number | null) {
+    return z
+      .object({
+        phase: z.enum(["open", "armed", "sleep", "wake"]),
+        token: z.string(),
+        updateUntil: z.number().optional(),
+      })
+      .parse(
+        await this.#json(
+          "POST",
+          "/v1/cloud-computers/idle",
+          { kind, token, due },
+          "Home idle",
+          false,
+          10_000,
+        ),
+      );
   }
 
   async lease(request: HostLeaseRequest): Promise<HostLeaseResponse> {

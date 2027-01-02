@@ -280,10 +280,15 @@ export function registerStaticDistribution(
     /** The Host's public origin is HTTPS, wherever TLS ends (a proxy in front included). */
     readonly secureCookies: boolean;
   },
+  portal?: string,
 ): void {
   const ui = published?.service;
+  const hint = portal
+    ? `<meta name="opensteer-home-portal" content="${encodeURIComponent(portal)}">`
+    : "";
+  const withPortal = (html: string) => html.replace(/<head(\s[^>]*)?>/iu, (head) => head + hint);
   app.get("/*", { config: { browser: "shell" } }, async (request, reply) => {
-    applyStaticSecurityHeaders(reply);
+    applyStaticSecurityHeaders(reply, portal);
     const rawUrl = request.raw.url ?? request.url;
     const requested = boundedStaticPath(rawUrl);
     if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
@@ -346,11 +351,18 @@ export function registerStaticDistribution(
           return reply
             .header("cache-control", "no-store")
             .type("text/html")
-            .send(html.replace(/^(?:\s*<!doctype[^>]*>)?/iu, (doctype) => doctype + script));
+            .send(
+              withPortal(html).replace(/^(?:\s*<!doctype[^>]*>)?/iu, (doctype) => doctype + script),
+            );
         }
       }
     }
     const index = stock.file("index.html");
+    if (index && portal && !system)
+      return reply
+        .header("cache-control", "no-store")
+        .type("text/html")
+        .send(withPortal(await readFile(index.realPath, "utf8")));
     return index ? sendStaticFile(request, reply, index) : reply.code(404).send();
   });
 }
@@ -592,7 +604,8 @@ async function sendStaticFile(
  * runs in a blob worker, so `'self'` and `blob:` workers are allowed; neither
  * needs eval nor WebAssembly.
  */
-const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: https: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
+const staticContentSecurityPolicy = (portal?: string) =>
+  `default-src 'self'; connect-src 'self' ws: wss:${portal ? " " + new URL(portal).origin : ""}; img-src 'self' data: blob: https: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
 /**
  * Another site learns only this page's origin, never its path. `no-referrer` would also strip the
@@ -601,10 +614,10 @@ const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: 
  */
 export const staticReferrerPolicy = "strict-origin-when-cross-origin";
 
-export function applyStaticSecurityHeaders(reply: FastifyReply): void {
+export function applyStaticSecurityHeaders(reply: FastifyReply, portal?: string): void {
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
-    .header("content-security-policy", staticContentSecurityPolicy)
+    .header("content-security-policy", staticContentSecurityPolicy(portal))
     // `unload`: the page listens for it (`apps/web/src/main.tsx`), and so is asked for again each time.
     .header(
       "permissions-policy",
