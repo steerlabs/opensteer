@@ -1248,7 +1248,7 @@ export class CloudComputerStore {
             const paid = existing.billingGraceUntil
               ? await this.#settleRenewalInvoices(previous, existing.billingGraceInvoice)
               : [];
-            paid.push(...(await this.#options.stripe.voidOpenInvoices(previous.id)));
+            paid.push(...(await this.#voidOpenInvoices(existing.id, previous.id)));
             const until = paidThrough(previous, paid);
             const now = this.#now();
             if (until && until > now && !existing.leftAt) {
@@ -1755,7 +1755,7 @@ export class CloudComputerStore {
     if (row.leftAt && !row.deletionRequestedAt) {
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
       if (row.billingGraceUntil) {
-        await this.#options.stripe.voidOpenInvoices(id);
+        await this.#voidOpenInvoices(row.id, id);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", row.id)
@@ -1774,7 +1774,6 @@ export class CloudComputerStore {
       if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
         throw new ControlPlaneError("conflict", "This Cloud Computer changed; try again");
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
-      if (row.billingGraceUntil) await this.#options.stripe.voidOpenInvoices(id);
       const now = this.#now();
       if (row.adoptDeploymentId) await cancelComputerTransfers(tx, row.id, adoptingTransfers, now);
       await tx
@@ -1784,7 +1783,7 @@ export class CloudComputerStore {
           ...transition(row, "deleted", now, this.#stableMs),
           ...clearBootToken,
           billingStatus: "canceled",
-          billingGraceUntil: null,
+          // Keep the grace deadline until settlement so a refused void cannot hold up deletion.
           billingGraceInvoice: null,
           billingCancelRequested: false,
           billingEnding: false,
@@ -1922,6 +1921,15 @@ export class CloudComputerStore {
     return due ? id : undefined;
   }
 
+  async #voidOpenInvoices(computer: CloudComputerId, subscription: string) {
+    try {
+      return await this.#options.stripe.voidOpenInvoices(subscription);
+    } catch (error) {
+      this.#billingAttention(`Invoice void pending for Cloud Computer ${computer}`);
+      throw error;
+    }
+  }
+
   /** Check both ends of a lapse: either invoice can have been paid before
    * it would appear in a list of open invoices. */
   async #settleRenewalInvoices(subscription: StripeSubscription, original: string | null) {
@@ -1957,7 +1965,16 @@ export class CloudComputerStore {
   ): Promise<{ status: BillingStatus; paidUntil: Date | null }> {
     const stripe = this.#options.stripe;
     const id = subscription.id;
-    const paid = await this.#settleRenewalInvoices(subscription, invoiceId);
+    let paid: StripeInvoice[];
+    try {
+      paid = await this.#settleRenewalInvoices(subscription, invoiceId);
+    } catch (error) {
+      // Cancellation disables automatic collection even when a void is
+      // refused. The committed decision remains for a later pass to finish.
+      this.#billingAttention(`Invoice void pending for Cloud Computer ${row.id}`);
+      if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
+      throw error;
+    }
     if (paid.length) {
       subscription = await this.#storedSubscription(row);
       if (subscription.status === "active") {
@@ -1967,7 +1984,7 @@ export class CloudComputerStore {
       }
     }
     if (billingStatus(subscription) !== "canceled") await stripe.cancel(id);
-    paid.push(...(await stripe.voidOpenInvoices(id)));
+    paid.push(...(await this.#voidOpenInvoices(row.id, id)));
     const paidUntil = paidThrough(subscription, paid);
     return { status: paidUntil && paidUntil > now ? "active" : "canceled", paidUntil };
   }
@@ -2366,6 +2383,7 @@ export class CloudComputerStore {
           "deletionRequestedAt",
           "deletedAt",
           "billingSettledAt",
+          "billingGraceUntil",
           "cancelFailedAt",
           "stripeSubscriptionId",
         ])
@@ -2394,6 +2412,7 @@ export class CloudComputerStore {
         if (subscription.id !== row.stripeSubscriptionId)
           throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
         if (billingStatus(subscription) !== "canceled") await stripe.cancel(subscription.id);
+        if (row.billingGraceUntil) await this.#voidOpenInvoices(id, subscription.id);
         step = "customer";
         await this.billing.deleteIdleCustomer(subscription.customer, db);
       }
@@ -2402,7 +2421,7 @@ export class CloudComputerStore {
         .updateTable("cloudComputers")
         .where("id", "=", id)
         .where("billingSettledAt", "is", null)
-        .set({ billingSettledAt: this.#now() })
+        .set({ billingSettledAt: this.#now(), billingGraceUntil: null })
         .returning(["deletedAt", "cancelFailedAt"])
         .executeTakeFirst();
       // Not cancelled at the first attempt: a renewal may have been charged meanwhile.

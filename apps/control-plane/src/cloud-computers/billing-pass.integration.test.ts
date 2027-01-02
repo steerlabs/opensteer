@@ -352,6 +352,40 @@ integration("the billing pass", () => {
     expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
   });
 
+  it("stops collection even when Stripe repeatedly refuses the void", async () => {
+    const { id, order, deadline } = await failRenewal();
+    f.now = deadline;
+    stripe.voidInvoice
+      .mockRejectedValueOnce(new Error("Refused"))
+      .mockRejectedValueOnce(new Error("Refused"));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(cloud.reconcileBilling(failed)).rejects.toThrow("Refused");
+      expect(stripe.cancel).toHaveBeenCalledExactlyOnceWith(order.subscription);
+      expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
+      expect((await row(id)).billingEnding).toBe(true);
+    }
+    await cloud.reconcileBilling(failed);
+    expect((await stripe.invoice(open.id)).status).toBe("void");
+    expect(await row(id)).toMatchObject({ state: "suspended", billingEnding: false });
+  });
+
+  it("finishes deletion before retrying a refused void", async () => {
+    const { id, order, account } = await failRenewal();
+    stripe.voidOpenInvoices.mockRejectedValueOnce(new Error("Refused"));
+    await cloud.mutate(id, "delete", account.id);
+    expect((await row(id)).state).toBe("deleted");
+    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("Refused");
+    expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
+    expect((await row(id)).billingSettledAt).toBeNull();
+    await cloud.reconcileBilling(failed);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledWith(order.subscription);
+    expect(await row(id)).toMatchObject({
+      billingSettledAt: expect.any(Date),
+      billingGraceUntil: null,
+    });
+    expect((await stripe.invoice(open.id)).status).toBe("void");
+  });
+
   it("finishes a confirmed cancellation after voiding makes Stripe report active", async () => {
     const { id, order, account, deadline } = await failRenewal();
     stripe.voidInvoice.mockImplementationOnce(async () => {
