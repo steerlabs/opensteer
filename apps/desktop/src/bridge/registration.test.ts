@@ -1763,3 +1763,56 @@ it("scopes frame video to the authorized window and validates the lease and play
     bridge.unregister();
   }
 });
+
+it("sends wake requests only for the authorized workspace", async () => {
+  const event = ipcEvent("app://opensteer/");
+  const wakeHome = vi.fn(async () => ({ waiting: true }));
+  const handlers = registerWith(passwordsPort(), {}, undefined, {
+    isWorkspaceContents: (sender) => sender === event.sender,
+    cloudComputers: { read: vi.fn(), act: vi.fn(), wakeHome },
+  });
+  const deployment = createId("deployment");
+  const call = (sender: IpcMainInvokeEvent) =>
+    handlers.invoke(desktopBridgeChannels.wakeHome, sender, {
+      bridgeToken: "b".repeat(43),
+      input: deployment,
+    });
+  try {
+    await expect(call(ipcEvent("app://opensteer/"))).rejects.toThrow();
+    expect(wakeHome).not.toHaveBeenCalled();
+    expect(await call(event)).toEqual({ waiting: true });
+    expect(wakeHome).toHaveBeenCalledWith(deployment);
+  } finally {
+    handlers.unregister();
+  }
+});
+
+it("delivers current and later Home sleep eligibility to the application window", async () => {
+  const event = ipcEvent("app://opensteer/");
+  const id = createId("deployment");
+  let update!: (ids: readonly string[] | undefined) => void;
+  const unsubscribe = vi.fn();
+  const handlers = registerWith(passwordsPort(), {}, undefined, {
+    isWorkspaceContents: (sender) => sender === event.sender,
+    homeSleep: {
+      sleepingHomes: () => [id],
+      onHomeSleep: (listen) => {
+        update = listen;
+        return unsubscribe;
+      },
+    },
+  });
+  const call = (sender: IpcMainInvokeEvent) =>
+    handlers.invoke(desktopBridgeChannels.homeSleep, sender, { bridgeToken: "b".repeat(43) });
+  try {
+    await expect(call(ipcEvent("app://opensteer/"))).rejects.toThrow();
+    expect(await call(event)).toEqual([id]);
+    update([]);
+    expect(event.sender.send).toHaveBeenCalledWith(desktopBridgeChannels.homeSleep, []);
+    update(undefined);
+    expect(event.sender.send).toHaveBeenCalledWith(desktopBridgeChannels.homeSleep, undefined);
+  } finally {
+    handlers.unregister();
+  }
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});

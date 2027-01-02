@@ -1,4 +1,4 @@
-import type { ClientConnection } from "@opensteer/client/connections";
+import { homeWakeLabel, type ClientConnection } from "@opensteer/client/connections";
 import { feedbackActions, presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
 import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
@@ -118,6 +118,7 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
   const state = useClientConnection(session.connection);
   const issue = shellIssue(state, session.connection);
   const readInBar = useCallback(() => saidInBar(session.connection), [session.connection]);
+  const wakeLabel = homeWakeLabel(state);
   const barSays = useSyncExternalStore(subscribeBars, readInBar, readInBar);
   const key = issue === null ? null : connectionIssueKey(issue);
   const words = issue === null ? null : presentClientIssue(issue);
@@ -141,7 +142,17 @@ function SessionPill(props: { readonly session: ShellSession; readonly gated: bo
     <ConnectionPillView
       gated={props.gated}
       inBar={barSays && issue !== null && saysInBar(issue)}
-      notice={notice}
+      notice={
+        wakeLabel && !barSays
+          ? {
+              action: null,
+              key: "home-wake",
+              label: wakeLabel,
+              tone: "muted",
+              trying: false,
+            }
+          : notice
+      }
       onOpenDetails={openConnectionDetails}
     />
   );

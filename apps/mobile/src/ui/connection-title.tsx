@@ -34,7 +34,7 @@ export function ConnectionTitle(): ReactNode {
       onPress={openConnectionDetails}
       style={({ pressed }) => [styles.title, { maxWidth: width }, pressed && styles.pressed]}
     >
-      {status.offline ? (
+      {status.key === "home-wake" ? null : status.offline ? (
         <Symbol name="wifi.slash" size={15} tint={color.muted} />
       ) : (
         <ActivityIndicator color={color.muted} size="small" />

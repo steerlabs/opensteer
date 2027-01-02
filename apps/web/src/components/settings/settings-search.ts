@@ -24,9 +24,11 @@ interface SearchAvailability {
   readonly company?: boolean;
   readonly linux?: boolean;
   readonly personalLinux?: boolean;
+  readonly plannedLinux?: boolean;
   readonly linuxSsh?: boolean;
   readonly linuxSshWake?: boolean;
   readonly linuxWorkers?: boolean;
+  readonly sandboxes?: boolean;
 }
 
 const aliases: Partial<Record<SettingsSection, string>> = {
@@ -210,6 +212,14 @@ const destinations: readonly SearchTarget[] = [
   },
   {
     section: "account",
+    label: "Main computer and sandboxes",
+    suffix: "/cloud-computer#linux-workspace",
+    keywords:
+      "Power and access main computer sandboxes Ubuntu keep running always on sleep stopped automatic wake hours",
+    requires: "plannedLinux",
+  },
+  {
+    section: "account",
     label: "Linux workspace",
     suffix: "/cloud-computer#linux-workspace",
     keywords: "SSH keys keep running always on sleep stopped automatic wake",
@@ -242,6 +252,13 @@ const destinations: readonly SearchTarget[] = [
     suffix: "/cloud-computer#linux-workers",
     keywords: "workers parallel temporary tests builds cost",
     requires: "linuxWorkers",
+  },
+  {
+    section: "account",
+    label: "Sandboxes",
+    suffix: "/cloud-computer#linux-workers",
+    keywords: "sandboxes hours parallel tests builds",
+    requires: "sandboxes",
   },
 ];
 

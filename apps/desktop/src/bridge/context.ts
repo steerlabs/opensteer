@@ -174,6 +174,10 @@ export interface DesktopBridgeOptions {
     ) => Promise<import("@opensteer/protocol/desktop").DesktopLockedUseStatus>;
   };
   /** The person's Cloud Computers through main's Account client; absent without an Account service. */
+  readonly homeSleep?: Pick<
+    import("@opensteer/client/connections").AccountDeploymentDirectoryService,
+    "sleepingHomes" | "onHomeSleep"
+  >;
   readonly cloudComputers?: import("@opensteer/client/connections").CloudComputerAccount | null;
   readonly personalDataReset?: {
     oldData(): import("@opensteer/protocol/desktop").DesktopPersonalOldDataState | null;

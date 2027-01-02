@@ -11,6 +11,8 @@ export const desktopBridgeChannels = {
   retryMoveHere: "opensteer.desktop.main-computer.retry-move-here",
   cancelMoveHere: "opensteer.desktop.main-computer.cancel-move-here",
   dismissMainComputerNotice: "opensteer.desktop.main-computer.dismiss-notice",
+  homeSleep: "opensteer.desktop.cloud-computers.home-sleep",
+  wakeHome: "opensteer.desktop.cloud-computers.wake-home",
   cloudComputerRead: "opensteer.desktop.cloud-computers.read",
   cloudComputerAct: "opensteer.desktop.cloud-computers.act",
   webLinkDelivery: "opensteer.desktop.webLinkDelivery",

@@ -1348,6 +1348,7 @@ async function runDesktop(
     runtime: personal,
   });
   const accountDirectory = new AccountDeploymentDirectoryService({
+    wakesHome: process.env.VITE_OPENSTEER_HOME_WAKE === "1",
     accountOrigin: loaded.config.accountUrl,
     authorization: nativeAuth,
     catalog: deploymentCatalog,
@@ -2807,7 +2808,10 @@ async function runDesktop(
       record: (payload) => telemetry.record(payload),
     },
     webLinks,
+    homeSleep: accountDirectory,
     cloudComputers: {
+      wakeHome: async (id) =>
+        accountDirectory.canWakeHome(id) ? cloudComputersBase.wakeHome(id) : undefined,
       act: (input) => cloudComputersBase.act(input),
       read: async () => {
         const result = await cloudComputersBase.read();

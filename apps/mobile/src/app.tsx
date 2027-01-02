@@ -375,6 +375,9 @@ function mobileClient(): MobileRoot {
         privateFiles.atomicTextFile(`${storageRoot}/browsing-choices.json`),
       );
   const client: MobileClient = new MobileClient({
+    backgroundSend: (active) => {
+      void notificationPreviewNative?.backgroundSend?.(active).catch(() => undefined);
+    },
     ...(browsingChoiceStorage ? { browsingChoiceStorage } : {}),
     clearPhoneBrowser(id) {
       clearPhoneBrowser(id);
@@ -652,7 +655,10 @@ export function App(): ReactNode {
     const subscription = Linking.addEventListener("url", ({ url }) => {
       void accept(url).catch(() => undefined);
     });
-    const detachOpened = notifications.onOpened(({ deepLink }) => accept(deepLink));
+    const detachOpened = notifications.onOpened(({ deepLink }) => {
+      client.activity();
+      return accept(deepLink);
+    });
     // Start loading browser-resume state immediately so it overlaps with both
     // `getInitialURL()` and `client.initialize()`. Hand any Connect link to
     // `destinations` before `client.initialize()` runs its singleton-computer
@@ -840,7 +846,7 @@ export function App(): ReactNode {
   // hidden UITextField in the active window on mount and sends spurious
   // keyboard show/hide notifications right as the first New Task screen opens.
   return (
-    <GestureHandlerRootView style={styles.root}>
+    <GestureHandlerRootView style={styles.root} onTouchStart={client.activity}>
       <KeyboardProvider preload={false}>
         <DictationProvider>
           <MobileClientProvider client={client}>

@@ -49,6 +49,9 @@ export interface BrowserHostClientOptions {
   readonly realtimeLiveness?: HttpHostClientOptions["realtimeLiveness"];
   /** The Desktop renderer states how long its hidden sockets last; a browser tab cannot. */
   readonly lifecycle?: ClientLifecycle;
+  readonly bookmark?: HttpHostClientOptions["bookmark"];
+  readonly watchHomeSleep?: HttpHostClientOptions["watchHomeSleep"];
+  readonly homeWake?: HttpHostClientOptions["homeWake"];
   readonly webSocketFactory?: (url: string) => WebSocketClient;
   readonly openMediaPort?: DesktopMediaPortOpener;
 }
@@ -121,6 +124,9 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
         : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
+    bookmark: options.bookmark,
+    watchHomeSleep: options.watchHomeSleep,
+    homeWake: options.homeWake,
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
     browserPreferencesStorage,
     reportRealtimeFrame: (record) =>

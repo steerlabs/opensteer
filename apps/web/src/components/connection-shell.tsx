@@ -1,4 +1,5 @@
 import {
+  homeWakeLabel,
   connectionNotice,
   showsClientLive,
   type ClientConnection,
@@ -90,6 +91,9 @@ function pillNotice(
   source: ShellConnectionSource,
   appUpdate: ResolvedAppUpdate,
 ): ConnectionPillNotice | null {
+  const waking = homeWakeLabel(state);
+  if (waking)
+    return { key: "home-wake", label: waking, tone: "muted", trying: false, action: null };
   const issue = noticeOf(state, source);
   if (issue === null) return null;
   const said = asThisAppUpdates(presentClientIssue(issue), appUpdate);

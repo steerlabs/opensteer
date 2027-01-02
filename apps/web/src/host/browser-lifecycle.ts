@@ -29,6 +29,17 @@ export function browserClientLifecycle(
     onBackground: (listener) => visibilityListener(false, listener),
     onForeground: (listener) => visibilityListener(true, listener),
     onFocusChange: observeAppWindowFocus,
+    onInput: (listener) => {
+      const input = (event: Event) => {
+        if (event.isTrusted) listener();
+      };
+      const events = ["pointerdown", "keydown", "wheel", "touchstart"];
+      for (const type of events)
+        document.addEventListener(type, input, { capture: true, passive: true });
+      return () => {
+        for (const type of events) document.removeEventListener(type, input, true);
+      };
+    },
     // Page Lifecycle: a frozen page runs no timers, so the client lets go before it is frozen.
     onFreeze: (listener) => documentListener("freeze", listener),
     onResume: (listener) => documentListener("resume", listener),

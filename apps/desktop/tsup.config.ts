@@ -11,6 +11,11 @@ export default defineConfig([
   nodeApp({
     entry: ["src/main.ts", "src/release-artifact-worker.ts", "src/runner-worker.ts"],
     esbuildPlugins: [signingBuildPlugin(), ...runnerBuildPlugins],
+    define: {
+      "process.env.VITE_OPENSTEER_HOME_WAKE": JSON.stringify(
+        process.env.VITE_OPENSTEER_HOME_WAKE ?? "",
+      ),
+    },
     metafile: true,
     external: [...runnerExternals],
     optional: [
