@@ -302,6 +302,63 @@ it("validates the configured recurring offer and issues an immediate Stripe canc
   }
 });
 
+it("voids only the specified subscription's open invoices across pages", async () => {
+  const calls: string[] = [];
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
+    const url = new URL(String(input));
+    const subscription = "sub_old";
+    if (url.pathname === "/v1/invoices") {
+      expect(url.searchParams.get("subscription")).toBe(subscription);
+      expect(url.searchParams.get("status")).toBe("open");
+      const more = !url.searchParams.has("starting_after");
+      if (!more) expect(url.searchParams.get("starting_after")).toBe("in_first");
+      return Response.json({
+        has_more: more,
+        data: [
+          {
+            id: more ? "in_first" : "in_second",
+            status: "open",
+            parent: { subscription_details: { subscription } },
+          },
+        ],
+      });
+    }
+    calls.push(`${options?.method} ${url.pathname}`);
+    if (url.pathname.endsWith("/in_first/void"))
+      return Response.json({ id: "in_first", status: "void" });
+    if (url.pathname.endsWith("/in_second/void")) return new Response(null, { status: 400 });
+    return Response.json({ id: "in_second", status: "paid" });
+  });
+  try {
+    const stripe = new CloudComputerStripe({
+      key,
+      returnUrl: new URL("https://account.example.test"),
+    });
+    await stripe.voidOpenInvoices("sub_old");
+    expect(calls).toEqual([
+      "POST /v1/invoices/in_first/void",
+      "POST /v1/invoices/in_second/void",
+      "GET /v1/invoices/in_second",
+    ]);
+    provider.mockResolvedValueOnce(
+      Response.json({
+        has_more: false,
+        data: [
+          {
+            id: "in_other",
+            status: "open",
+            parent: { subscription_details: { subscription: "sub_other" } },
+          },
+        ],
+      }),
+    );
+    await expect(stripe.voidOpenInvoices("sub_old")).rejects.toThrow();
+    expect(calls).toHaveLength(3);
+  } finally {
+    provider.mockRestore();
+  }
+});
+
 it("reads renewal from the subscription item and omits scheduled cancellation", async () => {
   const periodEnd = 1_800_000_000;
   const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>

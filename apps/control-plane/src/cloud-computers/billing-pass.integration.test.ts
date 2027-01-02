@@ -306,6 +306,25 @@ integration("the billing pass", () => {
     });
   });
 
+  it("keeps the old subscription attached until its invoices have been closed", async () => {
+    const { id, account, order } = await buy();
+    says(order, "canceled");
+    await cloud.reconcileBilling(failed);
+    stripe.voidOpenInvoices.mockRejectedValueOnce(new Error("No answer"));
+    const next = await buy(account);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledExactlyOnceWith(order.subscription);
+    expect(await row(id)).toMatchObject({
+      state: "suspended",
+      stripeSubscriptionId: order.subscription,
+    });
+    await cloud.reconcileBilling(failed);
+    expect(stripe.voidOpenInvoices).toHaveBeenCalledTimes(2);
+    expect(await row(id)).toMatchObject({
+      state: "active",
+      stripeSubscriptionId: next.order.subscription,
+    });
+  });
+
   it("goes on past each one Stripe fails for", async () => {
     const pair = async () => [await buy(), await buy()] as const;
     const [gone, moved, paid] = [await pair(), await pair(), await pair()];

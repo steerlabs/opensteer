@@ -1226,6 +1226,7 @@ export class CloudComputerStore {
           const previous = await this.#storedSubscription(existing);
           if (billingStatus(previous) !== "canceled")
             await this.#options.stripe.cancel(previous.id);
+          if (!isGiven(previous.id)) await this.#options.stripe.voidOpenInvoices(previous.id);
         } catch {
           await defer();
           return;
