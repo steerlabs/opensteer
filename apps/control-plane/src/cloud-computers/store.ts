@@ -1673,13 +1673,17 @@ export class CloudComputerStore {
     // A first checkout that was never current must not acquire access on the next pass.
     const overdue = billing === "past_due" && matches && !subscription.pause_collection;
     const billingGraceUntil = overdue
-      ? (row.billingGraceUntil ?? (row.billingStatus === "active"
+      ? (row.billingGraceUntil ??
+        (row.billingStatus === "active"
           ? await this.billing.graceUntil(tx, "computer", now)
           : null))
       : null;
-    const status = billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
-      ? "active"
-      : billing === "active" && !matches ? "inactive" : billing;
+    const status =
+      billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
+        ? "active"
+        : billing === "active" && !matches
+          ? "inactive"
+          : billing;
     const renewsAt = billingGraceUntil ? null : subscriptionRenewal(subscription, status);
     const nextState = desiredState(row, status);
     if (nextState !== "active" && row.adoptDeploymentId) {
@@ -5835,12 +5839,19 @@ function view(
   const base = {
     id: row.id,
     ...(given ? { given: true as const } : {}),
-    ...(!given && !row.deletionRequestedAt && !row.leftAt && row.state !== "deleted" &&
-      (row.billingStatus === "past_due" || row.billingStatus === "unpaid" || (row.billingStatus === "active" && row.billingGraceUntil))
-      ? { renewalFailed: true as const,
+    ...(!given &&
+    !row.deletionRequestedAt &&
+    !row.leftAt &&
+    row.state !== "deleted" &&
+    (row.billingStatus === "past_due" ||
+      row.billingStatus === "unpaid" ||
+      (row.billingStatus === "active" && row.billingGraceUntil))
+      ? {
+          renewalFailed: true as const,
           ...(row.billingGraceUntil && row.billingStatus === "active"
             ? { billingGraceUntil: row.billingGraceUntil.toISOString() }
-            : {}) }
+            : {}),
+        }
       : {}),
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
     ...(row.ownBrowser ? { ownBrowser: true as const } : {}),

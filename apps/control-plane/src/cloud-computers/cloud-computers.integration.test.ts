@@ -270,7 +270,9 @@ integration("Cloud Computer Account service", () => {
       billingGraceUntil: new Date(+fixture.now + 7 * 86_400_000).toISOString(),
     });
     fixture.now = new Date(+fixture.now + 7 * 86_400_000);
-    await cloud.reconcileBilling((error) => { throw error; });
+    await cloud.reconcileBilling((error) => {
+      throw error;
+    });
     const billed = await requestAs(account, "GET", accountCloudComputerPath(id));
     expect(billed.json()).toMatchObject({
       status: "suspended",
@@ -3342,7 +3344,11 @@ integration("Cloud Computer Account service", () => {
         .executeTakeFirstOrThrow();
       const deploymentId = DeploymentIdSchema.parse(computerRow.deploymentId);
 
-      await database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
+      await database
+        .updateTable("billingSettings")
+        .set({ graceDays: 0 })
+        .where("product", "=", "computer")
+        .execute();
       // Billing lapses: computer is suspended and exposes its 30-day keep-until date.
       const lapsedAt = fixture.now;
       subscriptions.set(stripeSubscriptionId, {
@@ -3453,7 +3459,11 @@ integration("Cloud Computer Account service", () => {
 
       // 25 days later (>30 days since firstLapseAt), subscription lapses a second time:
       // must NOT delete immediately and must start a fresh 30-day window from secondLapseAt.
-      await database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
+      await database
+        .updateTable("billingSettings")
+        .set({ graceDays: 0 })
+        .where("product", "=", "computer")
+        .execute();
       const secondLapseAt = new Date(fixture.now.getTime() + 25 * 24 * 60 * 60 * 1_000);
       fixture.now = secondLapseAt;
       subscriptions.set(secondSub, { ...subscriptions.get(secondSub)!, status: "past_due" });

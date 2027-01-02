@@ -697,7 +697,7 @@ const cloudComputerViewFields = {
   /** Read by apps already installed. No Account sends it any more. */
   egressAddress: CloudComputerEgressAddressSchema.optional(),
   renewsAt: z.iso.datetime().optional(),
-  /** The card needs attention. With a deadline, access is still paid through that instant. */
+  /** A renewal failed. With a deadline, the computer can still be used until then. */
   renewalFailed: z.literal(true).optional(),
   billingGraceUntil: z.iso.datetime().optional(),
   lastBackupAt: z.iso.datetime().optional(),

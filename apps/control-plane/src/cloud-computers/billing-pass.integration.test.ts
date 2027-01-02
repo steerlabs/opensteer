@@ -77,9 +77,16 @@ integration("the billing pass", () => {
     );
     const deadline = new Date(+f.now + 7 * 86_400_000);
     expect(await row(changed.id)).toMatchObject({ billingGraceUntil: deadline, state: "active" });
-    await database.updateTable("billingSettings").set({ graceDays: 2 }).where("product", "=", "computer").execute();
+    await database
+      .updateTable("billingSettings")
+      .set({ graceDays: 2 })
+      .where("product", "=", "computer")
+      .execute();
     f.now = new Date(+deadline - 1);
-    expect((await f.webhook("invoice.payment_failed", { subscription: changed.order.subscription })).statusCode).toBe(200);
+    expect(
+      (await f.webhook("invoice.payment_failed", { subscription: changed.order.subscription }))
+        .statusCode,
+    ).toBe(200);
     expect(await row(changed.id)).toMatchObject({ billingGraceUntil: deadline, state: "active" });
     later(1);
     await cloud.reconcileBilling(failed);
@@ -92,17 +99,24 @@ integration("the billing pass", () => {
     expect((await row(changed.id)).billingGraceUntil).toEqual(new Date(+f.now + 2 * 86_400_000));
   });
 
-  it.each(["suspend", "operator-suspend"] as const)("keeps %s through a missed renewal and payment", async (action) => {
-    const { account, id, order } = await buy();
-    says(order, "past_due");
-    await cloud.reconcileBilling(failed);
-    await cloud.mutate(id, action, action === "suspend" ? account.id : undefined);
-    later(8 * 86_400_000);
-    await cloud.reconcileBilling(failed);
-    says(order, "active");
-    await cloud.reconcileBilling(failed);
-    expect(await row(id)).toMatchObject({ state: "suspended", billingGraceUntil: null, billingStatus: "active" });
-  });
+  it.each(["suspend", "operator-suspend"] as const)(
+    "keeps %s through a missed renewal and payment",
+    async (action) => {
+      const { account, id, order } = await buy();
+      says(order, "past_due");
+      await cloud.reconcileBilling(failed);
+      await cloud.mutate(id, action, action === "suspend" ? account.id : undefined);
+      later(8 * 86_400_000);
+      await cloud.reconcileBilling(failed);
+      says(order, "active");
+      await cloud.reconcileBilling(failed);
+      expect(await row(id)).toMatchObject({
+        state: "suspended",
+        billingGraceUntil: null,
+        billingStatus: "active",
+      });
+    },
+  );
 
   /** Opensteer moves to another computer: what the move writes about the one it leaves. */
   const leave = (id: Bought["id"]) =>
@@ -134,7 +148,10 @@ integration("the billing pass", () => {
     expect(errors).toHaveBeenCalledTimes(3);
     expect(await row(gone[1].id)).toMatchObject({ billingSettledAt: expect.any(Date) });
     expect(subscriptions.get(moved[1].order.subscription)?.status).toBe("canceled");
-    expect(await row(paid[1].id)).toMatchObject({ state: "active", billingGraceUntil: expect.any(Date) });
+    expect(await row(paid[1].id)).toMatchObject({
+      state: "active",
+      billingGraceUntil: expect.any(Date),
+    });
   });
 
   it("never lets an answer from before a deletion undo it", async () => {

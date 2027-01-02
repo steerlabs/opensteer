@@ -9,7 +9,12 @@ integration("a lapse that is over, while lapses delete nothing", () => {
   const { deletesLapsed: _, ...options } = f.cloudOptions;
   const cloud = new CloudComputerStore(database, options);
   const minute = 60_000;
-  const noGrace = () => database.updateTable("billingSettings").set({ graceDays: 0 }).where("product", "=", "computer").execute();
+  const noGrace = () =>
+    database
+      .updateTable("billingSettings")
+      .set({ graceDays: 0 })
+      .where("product", "=", "computer")
+      .execute();
   const later = (ms: number) => (f.now = new Date(+f.now + ms));
   /** One pass, and what its watch said of lapses. */
   const pass = async () => {

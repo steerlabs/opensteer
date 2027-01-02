@@ -402,7 +402,10 @@ integration("Cloud Computer website pages", () => {
     const id = `sub_${request.replaceAll("-", "")}`;
     const current = subscriptions.get(id)!;
     subscriptions.set(id, { ...current, status: "past_due" });
-    const pass = () => cloud.reconcileBilling((error) => { throw error; });
+    const pass = () =>
+      cloud.reconcileBilling((error) => {
+        throw error;
+      });
     await pass();
     for (const path of ["/account", "/cloud-computer"]) {
       const { body } = await page(path, person);
@@ -410,7 +413,11 @@ integration("Cloud Computer website pages", () => {
       expect(body).toContain("UTC to avoid a pause");
       expect(body).toContain('href="/cloud-computer/billing">Update card');
     }
-    await database.updateTable("cloudComputers").set({ billingGraceUntil: new Date(0) }).where("accountId", "=", person.id).execute();
+    await database
+      .updateTable("cloudComputers")
+      .set({ billingGraceUntil: new Date(0) })
+      .where("accountId", "=", person.id)
+      .execute();
     await pass();
     expect((await page("/cloud-computer", person)).body).toContain("Nothing has been deleted");
     subscriptions.set(id, current);

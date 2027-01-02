@@ -256,29 +256,40 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   // offer or charge that price for a computer.
   const browserOnly = !computer && billing.plans.length > 0 && !has("STRIPE_PRICE_ID");
   const defaults = computer ?? (browserOnly ? billing.plans[0] : undefined);
-  const stripePriceId = browserOnly ? "unset" : computer && !has("STRIPE_PRICE_ID")
-    ? computer.priceId
-    : stripe("STRIPE_PRICE_ID", z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u), "unset");
+  const stripePriceId = browserOnly
+    ? "unset"
+    : computer && !has("STRIPE_PRICE_ID")
+      ? computer.priceId
+      : stripe("STRIPE_PRICE_ID", z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u), "unset");
   const plan = {
-    name: defaults && !has("PLAN_NAME")
-      ? defaults.name
-      : read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
-    currency: defaults && !has("CURRENCY")
-      ? defaults.currency
-      : read("CURRENCY", CloudComputerPlanSchema.shape.currency),
-    amountMinor: defaults && !has("PRICE_MINOR")
-      ? defaults.amountMinor
-      : read(
-          "PRICE_MINOR",
-          z.string().regex(/^\d+$/u).transform(Number).pipe(CloudComputerPlanSchema.shape.amountMinor),
-        ),
+    name:
+      defaults && !has("PLAN_NAME")
+        ? defaults.name
+        : read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
+    currency:
+      defaults && !has("CURRENCY")
+        ? defaults.currency
+        : read("CURRENCY", CloudComputerPlanSchema.shape.currency),
+    amountMinor:
+      defaults && !has("PRICE_MINOR")
+        ? defaults.amountMinor
+        : read(
+            "PRICE_MINOR",
+            z
+              .string()
+              .regex(/^\d+$/u)
+              .transform(Number)
+              .pipe(CloudComputerPlanSchema.shape.amountMinor),
+          ),
   };
   const interval = has("PRICE_INTERVAL")
     ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
     : (computer?.interval ?? "month");
   if (
-    billing.plans.some((one) =>
-      one.currency !== plan.currency || (one.product === "browser" && one.priceId === stripePriceId)
+    billing.plans.some(
+      (one) =>
+        one.currency !== plan.currency ||
+        (one.product === "browser" && one.priceId === stripePriceId),
     ) ||
     (computer &&
       (computer.priceId !== stripePriceId ||

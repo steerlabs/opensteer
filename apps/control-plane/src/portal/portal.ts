@@ -654,7 +654,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
                   !computer.given && computer.renewsAt
                     ? `renews ${renewalDay.format(new Date(computer.renewsAt))}`
                     : null,
-                billingHref: computer.given || computer.renewalFailed ? null : cloudComputerBillingPortalPath,
+                billingHref:
+                  computer.given || computer.renewalFailed ? null : cloudComputerBillingPortalPath,
                 pageHref: cloudComputerPortalPath,
               }
             : null,

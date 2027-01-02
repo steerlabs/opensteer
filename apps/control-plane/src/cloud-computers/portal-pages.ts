@@ -353,8 +353,9 @@ export function cloudComputerLandingBody(input: {
     : `${
         computer.canResubscribe
           ? `<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.plan.restart"))}</a>`
-          : (computer.renewalFailed && !computer.billingGraceUntil) || (computer.given && computer.lapseDeletesAt && !computer.canReturn)
-            ? "" // Only the operator brings back what they took back.
+          : (computer.renewalFailed && !computer.billingGraceUntil) ||
+              (computer.given && computer.lapseDeletesAt && !computer.canReturn)
+            ? "" // Payment or the operator must restore access first.
             : computer.status === "suspended"
               ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
               : `<details class="confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>

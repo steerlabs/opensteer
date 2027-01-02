@@ -47,7 +47,10 @@ vi.mock("../cloud-computers/store.js", () => ({
 }));
 
 const database = startup.database as unknown as ReturnType<typeof createControlPlaneDatabase>;
-const billing: NonNullable<ControlPlaneConfig["cloudComputers"]>["billing"] = { tax: false, plans: [] };
+const billing: NonNullable<ControlPlaneConfig["cloudComputers"]>["billing"] = {
+  tax: false,
+  plans: [],
+};
 const config = {
   publicOrigin: new URL("https://account.example.test:8443/"),
   portalOrigin: new URL("https://portal.example.test"),

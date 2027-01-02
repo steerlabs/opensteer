@@ -121,7 +121,9 @@ integration("stopping and releasing a Cloud Computer", () => {
     expect(await h.disabled()).toBe(false);
     expect(await h.authenticate()).toMatchObject({ deploymentId: h.authority.deploymentId });
     f.now = new Date(+f.now + 7 * 86_400_000);
-    await cloud.reconcileBilling((error) => { throw error; });
+    await cloud.reconcileBilling((error) => {
+      throw error;
+    });
     await pass();
     expect(await cloud.operatorShow(h.id)).toMatchObject({ state: "suspended" });
     await expect(h.authenticate()).rejects.toMatchObject({ code: "unauthorized" });

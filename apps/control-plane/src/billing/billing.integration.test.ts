@@ -255,26 +255,43 @@ integration("what the products share of billing", () => {
     await attempt();
   });
 
-  it.each([false, true])("closes the page after half an hour, payment racing expiry: %s", async (paid) => {
-    const { session, url, account } = await order();
-    stripe.findCheckout.mockResolvedValue({ id: session.id, status: "open", url, payment: undefined });
-    later(30 * 60_000 - 1);
-    await cloud.reconcileBilling(failed);
-    expect(stripe.expireCheckout).not.toHaveBeenCalled();
-    later(1);
-    stripe.expireCheckout.mockRejectedValueOnce(new Error("No answer"));
-    await expect(cloud.reconcileBilling(failed)).rejects.toThrow("No answer");
-    expect(await orders()).toMatchObject([{ status: "open" }]);
-    if (paid)
-      stripe.expireCheckout.mockResolvedValueOnce({
-        id: session.id, status: "complete", url: null, payment: StripePaidCheckoutSchema.parse(session),
+  it.each([false, true])(
+    "closes the page after half an hour, payment racing expiry: %s",
+    async (paid) => {
+      const { session, url, account } = await order();
+      stripe.findCheckout.mockResolvedValue({
+        id: session.id,
+        status: "open",
+        url,
+        payment: undefined,
       });
-    await cloud.reconcileBilling(failed);
-    expect(await orders()).toMatchObject([{ status: paid ? "completed" : "expired" }]);
-    expect(await cloud.listForAccount(account.id)).toHaveLength(paid ? 1 : 0);
-    expect(stripe.refundCheckout).not.toHaveBeenCalled();
-    expect(await db.selectFrom("cloudComputerBackupTargets").select("id").where("checkoutKey", "is not", null).execute()).toEqual([]);
-  });
+      later(30 * 60_000 - 1);
+      await cloud.reconcileBilling(failed);
+      expect(stripe.expireCheckout).not.toHaveBeenCalled();
+      later(1);
+      stripe.expireCheckout.mockRejectedValueOnce(new Error("No answer"));
+      await expect(cloud.reconcileBilling(failed)).rejects.toThrow("No answer");
+      expect(await orders()).toMatchObject([{ status: "open" }]);
+      if (paid)
+        stripe.expireCheckout.mockResolvedValueOnce({
+          id: session.id,
+          status: "complete",
+          url: null,
+          payment: StripePaidCheckoutSchema.parse(session),
+        });
+      await cloud.reconcileBilling(failed);
+      expect(await orders()).toMatchObject([{ status: paid ? "completed" : "expired" }]);
+      expect(await cloud.listForAccount(account.id)).toHaveLength(paid ? 1 : 0);
+      expect(stripe.refundCheckout).not.toHaveBeenCalled();
+      expect(
+        await db
+          .selectFrom("cloudComputerBackupTargets")
+          .select("id")
+          .where("checkoutKey", "is not", null)
+          .execute(),
+      ).toEqual([]);
+    },
+  );
 
   it("stops new sales at once and touches nobody who pays", async () => {
     const paying = await f.buy();
