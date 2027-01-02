@@ -424,6 +424,8 @@ integration("Cloud Computer website pages", () => {
       const { body } = await page("/account", person);
       expect(body).toContain('action="/cloud-computer/cancel"');
       expect(body).toContain("Confirm cancellation");
+      expect(body.split("Cancel subscription").at(-1)).toContain("unsaved work");
+      expect(body).not.toContain("We’ll keep everything");
       const [computer] = await cloud.listForAccount(person.id);
       const fields = { id: computer!.id, until: computer!.billingGraceUntil! };
       expect(body).toContain(`name="until" value="${fields.until}"`);

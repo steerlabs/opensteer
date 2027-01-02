@@ -194,14 +194,14 @@ export function renewalNotice(computer?: CloudComputerView): string {
     ? "Your subscription will end if payment hasn’t gone through by then. Your computer stays off until you resume it, even if payment succeeds."
     : "If payment hasn’t gone through by then, your subscription will end and your computer will pause.";
   const detail = until
-    ? `Your card may be tried again until ${day(until)} at ${until.slice(11, 16)} UTC. ${effect} We’ll keep everything.`
+    ? `Your card may be tried again until ${day(until)} at ${until.slice(11, 16)} UTC. ${effect} ${suspended ? "" : cloudComputerSuspendWarning(computer)}`
     : computer.canResubscribe
       ? `Your computer is paused. Nothing has been deleted. There are no more charges for this subscription. Buy again to start a new billing period on the same computer.${suspended ? " Buying again also resumes it." : ""}`
       : "We’re checking your subscription with Stripe. Check back before making another payment.";
   const actions = until
     ? `<a class="btn btn--primary" href="${cloudComputerBillingPortalPath}">Update card</a>
     <details class="confirm"><summary class="btn">Cancel subscription</summary>
-    <p class="lead">${suspended ? "Your computer will stay off." : "Your computer will pause now."} We’ll keep everything and stop further charges. If the payment has just gone through, you can use the computer until the paid period ends.</p>
+    <p class="lead">${suspended ? "Your computer will stay off." : "Your computer will pause now."} We’ll stop further charges. ${escapeHtml(cloudComputerSuspendWarning(computer))} If the payment has just gone through, you can use the computer until the paid period ends.</p>
     <form method="post" action="${cloudComputerCancelPortalPath}">
       <input type="hidden" name="id" value="${escapeHtml(computer.id)}">
       <input type="hidden" name="until" value="${escapeHtml(until)}">
