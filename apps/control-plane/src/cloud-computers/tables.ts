@@ -1,3 +1,4 @@
+import type { ComputerOffer } from "../billing/plans.js";
 import type { ColumnType, Generated } from "kysely";
 import type {
   CloudComputerDesired,
@@ -84,6 +85,7 @@ export interface CloudComputerTable {
   stripeCustomerId: string;
   stripeSubscriptionId: string;
   stripePriceId: string;
+  computerPlan: ColumnType<ComputerOffer | null, string | null | undefined, string | null>;
   billingCurrency: string;
   billingStatus: BillingStatus;
   renewsAt: Generated<Date | null>;
@@ -162,6 +164,7 @@ export interface CloudComputerCheckoutTable {
   stripeSessionId: string | null;
   url: string | null;
   stripePriceId: string;
+  computerPlan: ColumnType<ComputerOffer | null, string | null | undefined, string | null>;
   currency: string;
   status: "open" | "completed" | "expired" | "refunded";
 }

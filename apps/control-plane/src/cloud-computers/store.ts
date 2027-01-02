@@ -105,6 +105,7 @@ import {
   type Transaction,
   type Updateable,
 } from "kysely";
+import type { ComputerOffer } from "../billing/plans.js";
 import { Billing } from "../billing/billing.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import type { CloudComputerSecretCipher } from "./secret-cipher.js";
@@ -641,6 +642,14 @@ export class CloudComputerStore {
     if (await this.browserOnly.isStopped(accountId))
       throw new ControlPlaneError("forbidden", "This Account is stopped");
     if (!this.plansSupported || !this.#offerValid) throw salesNotOpen();
+    const bought = this.#options.config.billing.plans.find(
+      (plan): plan is ComputerOffer =>
+        plan.product === "computer" &&
+        plan.onSale &&
+        plan.priceId === this.#options.config.stripePriceId,
+    );
+    if (this.#options.config.billing.plans.some((plan) => plan.product === "computer") && !bought)
+      throw salesNotOpen();
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
       .selectFrom("cloudComputerCheckouts")
@@ -770,6 +779,7 @@ export class CloudComputerStore {
             accountId,
             requestId,
             stripePriceId: this.#options.config.stripePriceId,
+            computerPlan: bought ? JSON.stringify(bought) : null,
             currency: this.plan.currency,
             status: "open",
             stripeSessionId: null,
@@ -1207,6 +1217,10 @@ export class CloudComputerStore {
           await defer();
           return;
         }
+        if (existing.computerPlan && !attempt.computerPlan) {
+          await refund();
+          return;
+        }
         const billing = billingStatus(subscription);
         const now = this.#now();
         // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
@@ -1223,6 +1237,8 @@ export class CloudComputerStore {
           else await defer();
           return;
         }
+        if (existing.workspaceAllocated)
+          await this.#applyPlan(tx, existing.id, attempt.computerPlan);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
@@ -1241,6 +1257,7 @@ export class CloudComputerStore {
             stripeCustomerId: payment.customer,
             stripeSubscriptionId: payment.subscription,
             stripePriceId: attempt.stripePriceId,
+            computerPlan: attempt.computerPlan ? JSON.stringify(attempt.computerPlan) : null,
             billingCurrency: attempt.currency,
             billingStatus: billing,
             billingGraceUntil: null,
@@ -1306,6 +1323,7 @@ export class CloudComputerStore {
         stripeSubscriptionId: payment.subscription,
         stripePriceId: attempt.stripePriceId,
         billingCurrency: attempt.currency,
+        computerPlan: attempt.computerPlan,
       });
       if (target) {
         const assigned = await tx
@@ -1364,6 +1382,7 @@ export class CloudComputerStore {
       stripeSubscriptionId: string;
       stripeCustomerId: string;
       stripePriceId: string;
+      computerPlan?: ComputerOffer | null;
       billingCurrency: string;
     },
   ) {
@@ -1380,6 +1399,7 @@ export class CloudComputerStore {
         stripeCustomerId: paid.stripeCustomerId,
         stripeSubscriptionId: paid.stripeSubscriptionId,
         stripePriceId: paid.stripePriceId,
+        computerPlan: paid.computerPlan ? JSON.stringify(paid.computerPlan) : null,
         billingCurrency: paid.billingCurrency,
         personalLinux: paid.personalLinux,
         ownBrowser: paid.ownBrowser ?? false,
@@ -4038,6 +4058,11 @@ export class CloudComputerStore {
     return recorded;
   }
 
+  async #applyPlan(tx: TransactionDb, id: CloudComputerId, plan: ComputerOffer | null) {
+    if (plan && !(await this.#options.workspaces?.setComputerPlan?.(tx, id, plan.includes)))
+      throw new ControlPlaneError("unavailable", "Could not set up the Cloud Computer plan");
+  }
+
   // Health, the signed claim, and readiness may arrive in any order. Each
   // notification can finish enrollment. Use a fresh transaction so waiting
   // on compute cannot roll back the claim, or upgrade a shared row lock.
@@ -4067,6 +4092,7 @@ export class CloudComputerStore {
           .where("workspaceGeneration", "=", row.generation)
           .executeTakeFirst();
         if (!supported || !(await provider.setupPersonalLinux!(tx, id))) return;
+        await this.#applyPlan(tx, id, row.computerPlan);
         await tx
           .updateTable("cloudComputers")
           .where("id", "=", id)
@@ -4099,6 +4125,7 @@ export class CloudComputerStore {
         !(await provider.arrivePersonalLinux!(tx, id))
       )
         return false;
+      await this.#applyPlan(tx, id, row.computerPlan);
       if (!row.workspaceAllocated)
         await tx
           .updateTable("cloudComputers")
@@ -4564,14 +4591,8 @@ export class CloudComputerStore {
         "Open the Opensteer website first and agree to a few points before you start.",
       );
     await this.#db.transaction().execute(async (tx) => {
-      const row = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("id", "=", id)
-        .where("accountId", "=", accountId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!row) throw missing();
+      const row = await lockedComputer(tx, id);
+      if (row.accountId !== accountId) throw missing();
       if (
         row.state !== "active" ||
         row.phase !== "ready" ||
@@ -4610,12 +4631,14 @@ export class CloudComputerStore {
           );
       }
       await provider.change(tx, id, request);
-      if (!row.workspaceAllocated)
+      if (!row.workspaceAllocated) {
+        await this.#applyPlan(tx, id, row.computerPlan);
         await tx
           .updateTable("cloudComputers")
           .set({ workspaceAllocated: true })
           .where("id", "=", id)
           .executeTakeFirstOrThrow();
+      }
     });
     return this.#show(id, accountId, "mutation");
   }

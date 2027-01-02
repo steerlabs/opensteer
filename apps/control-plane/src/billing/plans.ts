@@ -60,3 +60,5 @@ export const BillingOfferSchema = z.strictObject({
       "Two plans have different currencies",
     ),
 });
+
+export type ComputerOffer = Extract<BillingPlan, { product: "computer" }>;

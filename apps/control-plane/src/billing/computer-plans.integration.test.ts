@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   cloudComputerFixture,
   integration,
@@ -20,7 +20,45 @@ const first = {
 } satisfies BillingPlan;
 
 integration("computer plans", () => {
-  const f = cloudComputerFixture({ billing: { tax: false, plans: [first] } });
+  const setComputerPlan = vi.fn(async () => true);
+  const f = cloudComputerFixture({
+    workspaces: { views: async () => new Map(), change: async () => {}, setComputerPlan },
+    billing: { tax: false, plans: [first] },
+  });
+
+  it("allocates with the purchased numbers in the same transaction, or rolls back", async () => {
+    const { account, id } = await f.buy();
+    const row = () =>
+      f.database
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    expect((await row()).computerPlan).toEqual(first);
+    expect(
+      (await f.database.selectFrom("cloudComputerCheckouts").selectAll().executeTakeFirstOrThrow())
+        .computerPlan,
+    ).toEqual(first);
+    const computer = (await f.getDesired(id))!;
+    const boot = await f.bootable(computer);
+    await f.complete(computer);
+    await f.report((await f.getDesired(id))!);
+    await f.fakeHome({ hostname: computer.hostname, boot }).claim();
+    const allocate = () =>
+      f.cloud.changeWorkspace(id, account.id, {
+        revision: 0,
+        change: {
+          kind: "authorize",
+          publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43),
+        },
+      });
+    setComputerPlan.mockResolvedValueOnce(false);
+    await expect(allocate()).rejects.toThrow("plan");
+    expect((await row()).workspaceAllocated).toBe(false);
+    await allocate();
+    expect((await row()).workspaceAllocated).toBe(true);
+    expect(setComputerPlan).toHaveBeenLastCalledWith(expect.anything(), id, first.includes);
+  });
 
   it.each(["setComputerPlan", "computerUsage"] as const)(
     "closes sales without %s and refunds a payment already made",
