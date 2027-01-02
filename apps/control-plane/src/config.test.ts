@@ -277,6 +277,35 @@ it("loads optional managed Home settings from the Account runtime directory", ()
         OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: JSON.stringify(setting),
       })?.billing;
     expect(planned(plans)).toEqual(plans);
+    const computer = {
+      product: "computer", id: "personal", name: "Personal", priceId: "price_personal",
+      currency: "usd", amountMinor: 2900, interval: "month", onSale: true,
+      includes: { memoryGiB: 8, diskGb: 50, sandboxCpuSeconds: 0, aloneSeconds: 0 },
+    };
+    const listed = { ...plans, plans: [...plans.plans, computer] };
+    expect(planned(listed)).toEqual(listed);
+    const onlyList = {
+      ...files,
+      OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: undefined,
+      OPENSTEER_CLOUD_COMPUTER_PLAN_NAME: undefined,
+      OPENSTEER_CLOUD_COMPUTER_CURRENCY: undefined,
+      OPENSTEER_CLOUD_COMPUTER_PRICE_MINOR: undefined,
+      OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: JSON.stringify(listed),
+    };
+    expect(loadCloudComputerConfig({
+      ...onlyList,
+      OPENSTEER_CLOUD_COMPUTER_PLANS_JSON: JSON.stringify(plans),
+    })).toMatchObject({ sales: "closed", stripePriceId: "unset" });
+    expect(loadCloudComputerConfig(onlyList)).toMatchObject({
+      stripePriceId: computer.priceId,
+      plan: { name: computer.name, currency: "usd", amountMinor: 2900 },
+    });
+    for (const [key, value] of Object.entries({
+      STRIPE_PRICE_ID: "price_other", PLAN_NAME: "Other", CURRENCY: "eur",
+      PRICE_MINOR: "1200", PRICE_INTERVAL: "week",
+    }))
+      expect(() => loadCloudComputerConfig({ ...onlyList, [`OPENSTEER_CLOUD_COMPUTER_${key}`]: value }))
+        .toThrow(/contradicts/u);
     expect(() => planned({ plans: plans.plans })).toThrow(/^Missing or invalid .*PLANS_JSON$/u);
     const like = (patch: object) => () =>
       planned({ ...plans, plans: [{ ...plans.plans[0], ...patch }] });

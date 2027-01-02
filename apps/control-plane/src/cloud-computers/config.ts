@@ -248,35 +248,48 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const browserStopBy = has("BROWSER_STOP_BY")
     ? read("BROWSER_STOP_BY", BrowserStopBySchema)
     : undefined;
-  const stripePriceId = stripe(
-    "STRIPE_PRICE_ID",
-    z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u),
-    "unset",
-  );
+  // Until checkout offers a choice it uses the first computer on sale. Keep the old
+  // settings for installations that only list browser plans, and for a rolling upgrade.
+  const computers = billing.plans.filter((one) => one.product === "computer");
+  const computer = computers.find((one) => one.onSale) ?? computers[0];
+  // The list response still needs a plan even when only browsers are sold. Never
+  // offer or charge that price for a computer.
+  const browserOnly = !computer && billing.plans.length > 0 && !has("STRIPE_PRICE_ID");
+  const defaults = computer ?? (browserOnly ? billing.plans[0] : undefined);
+  const stripePriceId = browserOnly ? "unset" : computer && !has("STRIPE_PRICE_ID")
+    ? computer.priceId
+    : stripe("STRIPE_PRICE_ID", z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u), "unset");
   const plan = {
-    name: read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
-    currency: read("CURRENCY", CloudComputerPlanSchema.shape.currency),
-    amountMinor: read(
-      "PRICE_MINOR",
-      z.string().regex(/^\d+$/u).transform(Number).pipe(CloudComputerPlanSchema.shape.amountMinor),
-    ),
+    name: defaults && !has("PLAN_NAME")
+      ? defaults.name
+      : read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
+    currency: defaults && !has("CURRENCY")
+      ? defaults.currency
+      : read("CURRENCY", CloudComputerPlanSchema.shape.currency),
+    amountMinor: defaults && !has("PRICE_MINOR")
+      ? defaults.amountMinor
+      : read(
+          "PRICE_MINOR",
+          z.string().regex(/^\d+$/u).transform(Number).pipe(CloudComputerPlanSchema.shape.amountMinor),
+        ),
   };
   const interval = has("PRICE_INTERVAL")
     ? read("PRICE_INTERVAL", z.enum(["day", "week", "month", "year"]))
-    : ("month" as const);
-  // The two say the same of one price, and one person pays in one currency.
-  for (const one of payments ? billing.plans : [])
-    if (
-      one.currency !== plan.currency ||
-      (one.priceId === stripePriceId &&
-        (one.product !== "computer" ||
-          (!one.onSale && sales !== "closed") ||
-          one.amountMinor !== plan.amountMinor ||
-          one.interval !== interval))
-    )
-      throw new Error(
-        `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, CURRENCY, PRICE_MINOR or PRICE_INTERVAL`,
-      );
+    : (computer?.interval ?? "month");
+  if (
+    billing.plans.some((one) =>
+      one.currency !== plan.currency || (one.product === "browser" && one.priceId === stripePriceId)
+    ) ||
+    (computer &&
+      (computer.priceId !== stripePriceId ||
+        computer.name !== plan.name ||
+        computer.amountMinor !== plan.amountMinor ||
+        computer.interval !== interval ||
+        (!computer.onSale && sales !== "closed" && has("STRIPE_PRICE_ID"))))
+  )
+    throw new Error(
+      `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, PLAN_NAME, CURRENCY, PRICE_MINOR or PRICE_INTERVAL`,
+    );
   return {
     provisionerEmail: read(
       "PROVISIONER_EMAIL",
@@ -338,7 +351,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ),
     stripePriceId,
     plan,
-    sales,
+    sales: browserOnly || (computer && !computer.onSale) ? ("closed" as const) : sales,
     // Defaults for a new gift. Existing computers keep their own browser setting.
     ...(preview
       ? {

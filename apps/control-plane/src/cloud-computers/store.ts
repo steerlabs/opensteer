@@ -532,20 +532,21 @@ export class CloudComputerStore {
    * was paid for and isn't settled, or a checkout that is open or waits to be fulfilled.
    */
   async requirePayments(): Promise<void> {
-    if (this.#options.config.payments) return;
+    const { payments, stripePriceId } = this.#options.config;
+    if (payments && stripePriceId !== "unset") return;
     const computers = await this.#db
       .selectFrom("cloudComputers")
       .select("stripeSubscriptionId")
       .where("billingSettledAt", "is", null)
       .execute();
-    const { rows } = await sql`select 1 from billing_customers
+    const { rows } = await sql`select 1 from billing_customers where not ${payments}
       union all select 1 from cloud_computer_checkouts where status = 'open'
       union all select 1 from cloud_computer_stripe_events where deferred_checkout is not null
       limit 1`.execute(this.#db);
     if (rows.length || computers.some((row) => !isGiven(row.stripeSubscriptionId)))
       throw new ControlPlaneError(
         "unavailable",
-        "Somebody has paid for a Cloud Computer, or is about to. Set the Cloud Computer STRIPE settings.",
+        "Somebody has paid for a Cloud Computer, or is about to. Set the Cloud Computer STRIPE settings and a computer plan.",
       );
   }
 
