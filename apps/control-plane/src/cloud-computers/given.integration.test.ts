@@ -28,7 +28,11 @@ import type { WorkspaceProvider } from "./workspace-provider.js";
 const day = 24 * 60 * 60_000;
 
 integration("a Cloud Computer an operator gives, with nothing for sale", () => {
-  const f = cloudComputerFixture({ sales: "closed", snapshotCapacity: 2 });
+  const f = cloudComputerFixture({
+    sales: "closed",
+    snapshotCapacity: 2,
+    billing: { tax: false, plans: [] },
+  });
   const { cloud, database, stripe } = f;
   type Person = Awaited<ReturnType<typeof f.createAccount>>;
   const operator = (...args: string[]) =>

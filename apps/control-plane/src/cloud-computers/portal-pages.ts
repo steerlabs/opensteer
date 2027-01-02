@@ -244,7 +244,12 @@ export function cloudComputerLandingBody(input: {
   const guest = computer.given === true && input.preview != null;
   const hideAppGuide = guest || (personal && computer.given);
   if (computer.status === "preparing")
-    return cloudComputerSetupBody({ account, computer, refusal: input.refusal });
+    return cloudComputerSetupBody({
+      account,
+      computer,
+      refusal: input.refusal,
+      plans: state.plans,
+    });
   const deleting =
     computer.status === "needs_attention" &&
     computer.reasonCode === "cloud-computer-deletion-pending";
@@ -715,6 +720,7 @@ type Setting = Extract<
 export function cloudComputerSetupBody(input: {
   readonly account: CloudComputerPageAccount | null;
   readonly computer: Setting;
+  readonly plans?: Parameters<typeof changesFor>[1];
   /** The website's address, on the page `/` shows: next time it opens Opensteer by itself. */
   readonly portalHost?: string;
   readonly refusal?: CloudComputerRefusal | null;
@@ -729,7 +735,7 @@ export function cloudComputerSetupBody(input: {
     description: opensHere
       ? "Opensteer opens here when it’s ready."
       : `${cloudWords("cloud.step.machineDetail")} ${cloudWords("cloud.web.preparing.refresh")}`,
-    content: `${renewalNotice(input.computer)}${alert(input.refusal ?? null)}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
+    content: `${renewalNotice(input.computer)}${alert(input.refusal ?? null)}${input.plans?.waiting ? changesFor(input.computer.id, input.plans) : ""}${setupProgress(input.computer)}<p class="fine">${escapeHtml(
       opensHere
         ? `You can close this tab. Next time, ${input.portalHost} opens it for you.`
         : cloudWords("cloud.preparing.footer"),

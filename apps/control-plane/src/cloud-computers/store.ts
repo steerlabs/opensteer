@@ -4394,6 +4394,11 @@ export class CloudComputerStore {
     return {
       ...(await this.#operatorView(row)),
       ...(agreed ? { agreed } : {}),
+    };
+  }
+
+  async #operatorView(row: Computer) {
+    return {
       ...(row.computerPlan
         ? {
             plan: row.computerPlan.id,
@@ -4405,11 +4410,6 @@ export class CloudComputerStore {
             },
           }
         : {}),
-    };
-  }
-
-  async #operatorView(row: Computer) {
-    return {
       id: row.id,
       accountId: row.accountId,
       state: row.state,
@@ -4975,7 +4975,8 @@ export class CloudComputerStore {
   async #closeUpgrade(id: CloudComputerId) {
     const row = await this.#db
       .selectFrom("cloudComputers")
-      .select(["stripeSubscriptionId", "planChange"])
+      // Suspensions also run while the Account is still adding billing columns.
+      .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
     if (row?.planChange?.kind === "up" && row.planChange.stage !== "quoted")

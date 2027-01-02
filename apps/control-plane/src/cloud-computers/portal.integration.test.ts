@@ -492,6 +492,10 @@ integration("Cloud Computer website pages", () => {
       expect(check.body).toContain("confirming this change with Stripe");
       expect(check.body).not.toContain("Nothing was charged");
       expect(check.headers.get("refresh")).toBeTruthy();
+      await heardHome(id, owner.id);
+      expect((await page("/cloud-computer?manage", owner)).body).toContain(
+        "confirming this change with Stripe",
+      );
     } finally {
       plans.pop();
       await cloud.checkOffer();
