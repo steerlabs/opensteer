@@ -35,7 +35,7 @@ export interface PlanChange {
   upgradeInvoice?: string;
   expiresAt?: number | undefined;
   automaticTax: boolean;
-  stage: "quoted" | "sending" | "pending" | "canceling" | "refunding";
+  stage: "quoted" | "sending" | "pending" | "canceling" | "refunding" | "refunded" | "restoring";
   retryAt: number;
   pay?: string | undefined;
 }
@@ -304,7 +304,10 @@ export class PlanChanges {
     if (!current || this.#now() >= change.date + lifetime || change.tax !== this.#options.tax)
       throw refresh();
     const amount = await this.#amount(row, change);
-    if (amount.due !== change.due || amount.credit !== change.credit) throw refresh();
+    if (amount.due !== change.due || amount.credit !== change.credit) {
+      this.#options.attention(`The plan preview amount changed for ${row.id}.`);
+      throw refresh();
+    }
     if (change.kind === "down") await this.#restorable(row.computerPlan!);
     if (change.kind === "restore") await stripe.validateOffer(current.priceId, current);
     const sub = await this.#subscription(row);
@@ -574,16 +577,23 @@ export class PlanChanges {
     }
     const current = sub.status === "active" && !sub.pause_collection;
     if (bill.status === "paid") {
-      if (change.stage === "refunding" || !entitled(row) || !current) {
-        attention(`Refunding a paid plan change that cannot be applied to ${row.id}.`);
-        const refund = { ...tracked, stage: "refunding" as const };
-        if (change.stage !== "refunding") {
-          if (await save(refund)) await this.reconcile(db, sub.id, false);
-          return;
-        }
-        if (!stripe.refundPlanInvoice || !(await stripe.refundPlanInvoice(bill)))
-          throw unavailable();
-        if (changed && sub.status !== "canceled" && !row.deletionRequestedAt) {
+      if (change.stage === "refunded" || change.stage === "restoring") {
+        if (sub.status !== "canceled" && !row.deletionRequestedAt) {
+          if (change.stage === "restoring" && previous && !sub.pending_update) {
+            await save(null);
+            return;
+          }
+          // A payment can precede the item update. Record that we saw the new
+          // price before restoring the old one, in case that reply is lost.
+          if (!changed || sub.pending_update) {
+            attention(`Waiting to restore the previous price for ${row.id}.`);
+            return;
+          }
+          if (change.stage === "refunded") {
+            if (await save({ ...tracked, stage: "restoring" }))
+              await this.reconcile(db, sub.id, false);
+            return;
+          }
           if (!stripe.changePlan) throw unavailable();
           await stripe.changePlan({
             item: change.item,
@@ -594,6 +604,23 @@ export class PlanChanges {
           });
         }
         await save(null);
+        return;
+      }
+      if (change.stage === "refunding") {
+        if (!stripe.refundPlanInvoice || !(await stripe.refundPlanInvoice(bill)))
+          throw unavailable();
+        if (
+          await save({
+            ...tracked,
+            stage: changed && !sub.pending_update ? "restoring" : "refunded",
+          })
+        )
+          await this.reconcile(db, sub.id, false);
+        return;
+      }
+      if (!entitled(row) || !current) {
+        attention(`Refunding a paid plan change that cannot be applied to ${row.id}.`);
+        if (await save({ ...tracked, stage: "refunding" })) await this.reconcile(db, sub.id, false);
         return;
       }
       if (changed && !sub.pending_update) await save(null, true);
@@ -611,8 +638,7 @@ export class PlanChanges {
       sub.cancel_at ||
       sub.cancel_at_period_end ||
       change.stage === "canceling" ||
-      !sub.pending_update ||
-      sub.pending_update.expires_at <= now
+      (sub.pending_update?.expires_at ?? change.end) <= now
     ) {
       if (!stripe.voidPlanInvoice) throw unavailable();
       await stripe.voidPlanInvoice(bill.id);
@@ -622,8 +648,10 @@ export class PlanChanges {
     await save({
       ...tracked,
       stage: "pending",
-      expiresAt: sub.pending_update.expires_at,
-      ...(amountMatches && bill.hosted_invoice_url ? { pay: bill.hosted_invoice_url } : {}),
+      expiresAt: sub.pending_update?.expires_at,
+      ...(sub.pending_update && amountMatches && bill.hosted_invoice_url
+        ? { pay: bill.hosted_invoice_url }
+        : {}),
     });
   }
 }

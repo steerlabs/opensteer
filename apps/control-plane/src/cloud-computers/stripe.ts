@@ -409,6 +409,8 @@ export class CloudComputerStripe {
     // A renewal or unrelated invoice items would make this a misleading amount for today.
     if (
       invoice.currency !== input.currency ||
+      invoice.starting_balance > 0 ||
+      invoice.amount_due !== Math.max(0, invoice.total + invoice.starting_balance) ||
       invoice.lines.has_more ||
       !invoice.lines.data.some((line) => line.pricing?.price_details?.price === input.price) ||
       invoice.lines.data.some((line) => !line.parent?.subscription_item_details?.proration)

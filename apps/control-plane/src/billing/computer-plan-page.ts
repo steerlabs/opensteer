@@ -76,7 +76,13 @@ export function changesFor(
   };
   const actual = usage
     ? size("Now", usage.size.now, usage.disk.nowGb) +
-      size("After Shut down and start", usage.size.next, usage.disk.nextGb)
+      (usage.size.next || usage.disk.nextGb
+        ? size(
+            "After Shut down and start",
+            usage.size.next ?? usage.size.now,
+            usage.disk.nextGb ?? usage.disk.nowGb,
+          )
+        : "")
     : "";
   const later = next
     ? `<p class="lead">Your next plan starts on ${when(next.at)}.</p><p class="lead">${description(next.plan)}</p>`

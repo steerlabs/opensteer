@@ -837,3 +837,41 @@ it("reads an expanded pending subscription and voids only its update invoice", a
     provider.mockRestore();
   }
 });
+
+it("returns both parts of a plan payment made with credit and a card", async () => {
+  const stripe = new CloudComputerStripe({
+    key,
+    returnUrl: new URL("https://account.example.test"),
+  });
+  const provider = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () =>
+      Response.json({ invoice: "in_update", amount: 700, status: "issued" }),
+    );
+  try {
+    const invoice = {
+      id: "in_update",
+      attempt_count: 1,
+      status: "paid" as const,
+      total: 700,
+      amount_due: 600,
+      starting_balance: -100,
+    };
+    await expect(stripe.refundPlanInvoice(invoice)).resolves.toBe(true);
+    await expect(stripe.refundPlanInvoice(invoice)).resolves.toBe(true);
+    for (const [url, init] of provider.mock.calls) {
+      expect(String(url)).toContain("/v1/credit_notes");
+      expect(new Headers(init?.headers).get("idempotency-key")).toBe(
+        "computer-plan-credit:in_update",
+      );
+      expect(Object.fromEntries(new URLSearchParams(String(init?.body)))).toEqual({
+        invoice: "in_update",
+        amount: "700",
+        credit_amount: "100",
+        refund_amount: "600",
+      });
+    }
+  } finally {
+    provider.mockRestore();
+  }
+});

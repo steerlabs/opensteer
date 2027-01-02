@@ -801,7 +801,8 @@ export class CloudComputerStore {
           ].includes(priceId))
       )
         throw changed();
-      if (existing?.planChange && existing.planChange.stage !== "quoted") throw changed();
+      if (existing?.planChange?.kind === "up" && existing.planChange.stage !== "quoted")
+        throw changed();
       // The owner of a Cloud Computer can always pay for it again.
       if (!existing && !(await this.invitations.allows(accountId, tx))) throw salesNotOpen();
       // Record the product the buyer accepted, including on a payment that

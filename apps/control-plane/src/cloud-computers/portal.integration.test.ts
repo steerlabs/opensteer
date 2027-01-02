@@ -1028,7 +1028,9 @@ integration("Cloud Computer website pages", () => {
     change.mockClear();
     const path = "/cloud-computer/workspace";
     const twenty = { id, revision: "7", action: "worker-day", usd: "20" };
-    expect((await cloud.show(id)).workspace).not.toHaveProperty("workerDayUsd");
+    const paid = await cloud.show(id);
+    expect(paid).toHaveProperty("workspace");
+    expect(paid).not.toHaveProperty("workspace.workerDayUsd");
     for (const action of [{ kind: "growth", big: true }, { kind: "keep-size" }] as const)
       await expect(
         cloud.changeWorkspace(id, owner.id, { revision: 7, change: action }),

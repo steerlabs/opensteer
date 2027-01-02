@@ -616,6 +616,36 @@ integration("computer plans", () => {
     expect(await c.row()).toMatchObject({ planChange: null, computerPlan: first });
   });
 
+  it("recognizes the restored price after the reply was lost", async () => {
+    const c = await pending();
+    c.paid();
+    f.stripe.changePlan.mockImplementationOnce(async () => {
+      c.set({ items: c.price(first.priceId) });
+      throw new Error("lost");
+    });
+    await f.cloud.mutate(c.id, "suspend");
+    expect((await c.row()).planChange?.stage).toBe("restoring");
+    await pass();
+    expect((await c.row()).planChange).toBeNull();
+    expect(f.stripe.refundPlanInvoice).toHaveBeenCalledTimes(1);
+    expect(f.stripe.changePlan).toHaveBeenCalledTimes(2);
+  });
+
+  it("remembers the refund when payment is reported before the item changes", async () => {
+    const c = await pending();
+    c.set({ latest_invoice: c.invoice(second.priceId) });
+    await f.cloud.mutate(c.id, "suspend");
+    expect((await c.row()).planChange?.stage).toBe("refunded");
+    c.paid();
+    await pass(f.createBillingStore());
+    expect(f.stripe.refundPlanInvoice).toHaveBeenCalledTimes(1);
+    expect(f.stripe.changePlan.mock.calls.at(-1)?.[0]).toMatchObject({
+      date: null,
+      price: first.priceId,
+    });
+    expect((await c.row()).planChange).toBeNull();
+  });
+
   it("finds the paid upgrade behind a later draft renewal on a reordered failure event", async () => {
     const c = await pending();
     c.paid();
