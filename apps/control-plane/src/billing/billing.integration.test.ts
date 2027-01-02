@@ -232,6 +232,11 @@ integration("what the products share of billing", () => {
     await cloud.reconcileBilling(failed);
     expect(await orders()).toMatchObject([{ status: "open", url: expect.any(String) }]);
     expect(await customers()).toMatchObject([{ accountId: account.id }]);
+    // With the address for its receipts.
+    expect(stripe.keepCustomer).toHaveBeenLastCalledWith(
+      expect.any(String),
+      `${account.id}@example.test`,
+    );
   });
 
   it("opens only so many card pages for one Account", async () => {
