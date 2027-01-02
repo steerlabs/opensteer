@@ -1,5 +1,7 @@
 import {
   CloudComputerIdSchema,
+  formatPlanHours,
+  formatPlanMoment,
   growthTitle,
   LinuxWorkspaceChangeRequestSchema,
   restartDetail,
@@ -107,8 +109,9 @@ export function linuxSettings(input: {
   readonly guest?: boolean;
 }): string {
   const { id, path, workspace, summary } = input;
+  const planTimeZone = workspace.plan?.timeZone ?? null;
   const size = sizeView(workspace, summary === "given");
-  const extra = workersView(workspace, summary);
+  const extra = workersView(workspace, summary, workspace.plan ? planTimeZone : undefined);
   const update = updateRestartNotice(workspace);
   if (!size && !extra && !update) return "";
 
@@ -164,15 +167,21 @@ export function linuxSettings(input: {
         ),
       );
   }
+  if (workspace.plan && workspace.plan.alone.included > 0) {
+    const used = formatPlanHours(workspace.plan.alone.usedSeconds / 3600);
+    const included = formatPlanHours(workspace.plan.alone.included / 3600);
+    const until = formatPlanMoment(workspace.plan.alone.resetsAt, { timeZone: planTimeZone });
+    const detail = workspace.aloneUsedUpUntil
+      ? `This month’s hours of running with nobody there are used up. Until ${formatPlanMoment(workspace.aloneUsedUpUntil, { timeZone: planTimeZone })}, your main computer sleeps after ${workspace.idleMinutes ? `${workspace.idleMinutes} quiet minutes` : "a quiet time"} with everything left open, and wakes when you need it.`
+      : `For your own programs, like a website or a bot, that should go on when nobody’s there. New hours from ${until}.`;
+    rows.push(setting(`On by itself: ${used} of ${included} hours this month`, detail, ""));
+  }
   if (extra) {
+    const title = extra.title ?? workersTitle;
+    const offTitle = extra.offTitle ?? "Turn off extra computers";
     const asks = extra.warning && extra.change;
     rows.push(
-      setting(
-        workersTitle,
-        extra.detail,
-        asks ? "" : flip(extra.on, workersTitle, extra.change),
-        extra.on,
-      ),
+      setting(title, extra.detail, asks ? "" : flip(extra.on, title, extra.change), extra.on),
     );
     if (extra.day) {
       const { choices, usd: now } = extra.day;
@@ -183,11 +192,25 @@ export function linuxSettings(input: {
       rows.push(setting(workersDayTitle, extra.day.detail, form({ action: "worker-day" }, pick)));
     }
     if (extra.warning && extra.change)
-      confirmations.push(confirm("Turn off extra computers", extra.warning, extra.change));
+      confirmations.push(confirm(offTitle, extra.warning, extra.change));
   }
+  const sandboxList = extra?.sandboxes?.length
+    ? `<h3 class="section-title">Your sandboxes</h3><ul class="panel">${extra.sandboxes
+        .map(
+          (box) =>
+            `<li class="row"><span class="row__text"><span class="row__title">${escapeHtml(box.name)}<span class="row__status">${escapeHtml(box.status)}</span></span><span class="row__detail">${escapeHtml(box.detail)}</span></span></li>`,
+        )
+        .join("")}</ul>`
+    : "";
+  const heading = workspace.plan
+    ? extra
+      ? "Main computer and sandboxes"
+      : "Main computer"
+    : "Size and extra computers";
   return `<section class="stack" aria-labelledby="${linuxSettingsAnchor}">
-    <h2 class="section-title" id="${linuxSettingsAnchor}">Size and extra computers</h2>
+    <h2 class="section-title" id="${linuxSettingsAnchor}">${heading}</h2>
     ${rows.length ? `<ul class="panel">${rows.join("")}</ul>` : ""}
+    ${sandboxList}
     ${update ? `<p class="lead" role="status">${escapeHtml(update)}</p>` : ""}
     ${confirmations.join("")}
   </section>`;

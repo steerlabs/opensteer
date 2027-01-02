@@ -225,7 +225,7 @@ describe("Opensteer tool inputs", () => {
     const description = connectionToolDescription(tool("opensteer_task_create"), {
       scope: "everything",
     });
-    expect(description).toContain("extra computers for heavy work");
+    expect(description).toContain("sandboxes for heavy work");
     // Whether it has any, and how its tools work, only that computer knows.
     expect(description).not.toContain("pcc run");
     expect(description).not.toContain("wait for a turn locally");

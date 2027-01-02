@@ -76,6 +76,15 @@ describe("Settings search", () => {
         suffix: "/cloud-computer#linux-workspace",
       },
     ]);
+    expect(
+      searchSettings("Main computer", { ...available, personalLinux: true, plannedLinux: true }),
+    ).toMatchObject([
+      {
+        section: "account",
+        label: "Main computer and sandboxes",
+        suffix: "/cloud-computer#linux-workspace",
+      },
+    ]);
     expect(searchSettings("Linux workspace", linux)).toMatchObject([
       { section: "account", suffix: "/cloud-computer#linux-workspace" },
     ]);

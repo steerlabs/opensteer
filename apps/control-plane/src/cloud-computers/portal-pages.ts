@@ -2,6 +2,9 @@ import { listPlans, changesFor, confirmation } from "../billing/computer-plan-pa
 import type { ComputerOffers } from "../billing/computer-offers.js";
 import {
   cloudComputerPriceLine,
+  cloudComputerDeleteWarning,
+  cloudComputerStopWorkersWarning,
+  formatPlanMoment,
   linuxIdleBlockerDetail,
   personalLinuxStatus,
   personalComputerPower,
@@ -369,7 +372,7 @@ export function cloudComputerLandingBody(input: {
         <form method="post" action="${cloudComputerActionPortalPath("suspend")}">${hidden}<button class="btn btn--block" type="submit">${escapeHtml(cloudWords("cloud.suspend"))}</button></form></details>`
       }
       <details class="confirm"${input.refusal?.sentence === cloudWords("cloud.web.typeWord") ? " open" : ""}><summary class="btn btn--block btn--danger">${escapeHtml(cloudWords("cloud.delete"))}</summary>
-        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.delete.title"))}</strong> ${escapeHtml(computer.given ? cloudWords("cloud.delete.given") : personal ? `${cloudWords("cloud.personal.delete")} ${cloudWords("cloud.delete.details")}` : cloudWords("cloud.delete.body"))}</p>
+        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.delete.title"))}</strong> ${escapeHtml(computer.given ? cloudWords("cloud.delete.given") : personal ? `${cloudComputerDeleteWarning({ personalLinux: true, workspace: computer.status === "ready" ? computer.workspace : undefined })} ${cloudWords("cloud.delete.details")}` : cloudWords("cloud.delete.body"))}</p>
         <form class="form" method="post" action="${cloudComputerActionPortalPath("delete")}">${hidden}
           <label class="field"><input name="confirm" autocomplete="off" aria-label="${escapeHtml(cloudWords("cloud.delete.typeToConfirm"))}" placeholder="${escapeHtml(cloudWords("cloud.delete.typeToConfirm"))}" required></label>
           <button class="btn btn--destructive btn--block" type="submit">${escapeHtml(cloudWords("cloud.delete.confirm"))}</button>
@@ -610,7 +613,11 @@ function linuxWorkspace(
   // A personal computer's plan has its running time in it.
   const startNote = power
     ? alwaysOn
-      ? "Once started, your computer stays on until you shut it down."
+      ? workspace.aloneUsedUpUntil
+        ? `This month’s hours of running with nobody there are used up. Until ${formatPlanMoment(workspace.aloneUsedUpUntil, { timeZone: workspace.plan?.timeZone ?? null })}, your main computer sleeps after ${workspace.idleMinutes ? `${workspace.idleMinutes} quiet minutes` : "a quiet time"} with everything left open, and wakes when you need it.`
+        : workspace.plan
+          ? "Once started, your main computer stays awake when nobody is using it and no agent is working, within your monthly hours."
+          : "Once started, your computer stays on until you shut it down."
       : null
     : `${alwaysOn ? "Once started, Linux stays on until you stop it. " : ""}Running time can cost money.`;
   const start =
@@ -620,7 +627,8 @@ function linuxWorkspace(
   let stop = "";
   if (state === "running" || failed || sleeping) {
     const warning =
-      note(risk ?? null) + (activeWorkers ? note(cloudWords("cloud.linux.stopWorkers")) : "");
+      note(risk ?? null) +
+      (activeWorkers ? note(cloudComputerStopWorkersWarning(workspace, false)) : "");
     if (power) {
       stop = `<details class="confirm"><summary class="btn btn--block">${escapeHtml(power.stop)}</summary>
         <p class="lead"><strong>${escapeHtml(power.question)}</strong> ${escapeHtml(power.warning)}</p>

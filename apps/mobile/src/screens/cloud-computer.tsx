@@ -2,6 +2,7 @@ import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import { phoneShowsCloudComputerPrice } from "./cloud-computer-entry.js";
 import {
   cloudComputerDeleteInput,
+  cloudComputerDeleteWarning,
   cloudComputerWebsite,
   cloudComputerSuspendDetail,
   cloudWords,
@@ -191,7 +192,8 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
       (kind === "connect" &&
         (linux.connectionPendingUpdate || linux.device !== workspace.device)) ||
       ((kind === "resize" || kind === "keep-size") &&
-        linux.size?.next?.memoryGiB !== workspace.size?.next?.memoryGiB) ||
+        (linux.plan?.size?.next?.memoryGiB ?? linux.size?.next?.memoryGiB) !==
+          (workspace.plan?.size?.next?.memoryGiB ?? workspace.size?.next?.memoryGiB)) ||
       (kind === "stop" &&
         (linux.autoWake !== workspace.autoWake ||
           (current.computer.personalLinux && AppState.currentState !== "active"))) ||
@@ -271,9 +273,7 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
                       {
                         key: "linux",
                         kind: "text" as const,
-                        label: cloudWords(
-                          confirming.personalLinux ? "cloud.personal.delete" : "cloud.delete.linux",
-                        ),
+                        label: cloudComputerDeleteWarning(confirming),
                       },
                     ]),
                 {

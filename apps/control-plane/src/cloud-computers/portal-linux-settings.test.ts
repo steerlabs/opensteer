@@ -168,4 +168,78 @@ describe("size and extra computers on the website", () => {
     ])
       expect(() => readLinuxForm(invalid), JSON.stringify(invalid)).toThrow();
   });
+
+  it("shows plan hours, size, and sandboxes in the person's time zone without dollars or dead controls", () => {
+    const html = settings({
+      size: undefined,
+      activeWorkers: 1,
+      plan: {
+        size: {
+          now: { memoryGiB: 8, processors: 2 },
+          next: { memoryGiB: 16, processors: 4 },
+        },
+        diskGb: 50,
+        nextDiskGb: 125,
+        timeZone: "America/New_York",
+        sandbox: {
+          usedCpuSeconds: 172_800,
+          included: 864_000,
+          resetsAt: "2027-01-07T18:00:00.000Z",
+        },
+        alone: {
+          usedSeconds: 43_200,
+          included: 540_000,
+          resetsAt: "2027-02-01T00:00:00.000Z",
+          awakeSeconds: 90_000,
+        },
+        sandboxes: [
+          { name: "tests", state: "running", cpus: 4, memoryGiB: 16, purpose: "run unit tests" },
+          { name: "bench", state: "resting", cpus: 8, memoryGiB: 32 },
+        ],
+      },
+    });
+    expect(html).toContain("Main computer and sandboxes");
+    expect(html).toContain("8 GB, 2 processors, 50 GB disk");
+    expect(html).toContain(
+      "Changes to 16 GB, 4 processors and a 125 GB disk after you shut it down and start it again.",
+    );
+    expect(html).toContain("Restart now");
+    expect(html).toContain("On by itself: 12 of 150 hours this month");
+    expect(html).toContain(
+      "For your own programs, like a website or a bot, that should go on when nobody’s there. New hours from January 31, 7 PM.",
+    );
+    expect(html).toContain("Sandboxes");
+    expect(html).toContain(
+      "12 of 60 hours of a 4-processor sandbox used this week. Resets Thursday, January 7, 1 PM.",
+    );
+    expect(html).toContain("Your sandboxes");
+    expect(html).toContain("tests");
+    expect(html).toContain("run unit tests");
+    expect(html).toContain("Turn off sandboxes");
+    expect(html).not.toContain("$");
+    expect(html).not.toContain("UTC");
+    expect(html).not.toContain("Stay small");
+    expect(html).not.toContain("Stay big");
+    expect(html).not.toContain("May grow big");
+    expect(html).not.toContain("At most a day");
+    expect(html).not.toContain("Extra computers");
+
+    // Without a time zone, falls back to UTC and says so explicitly; missing plan.size renders cleanly with no size row.
+    const utcHtml = settings({
+      size: undefined,
+      plan: {
+        diskGb: 50,
+        sandbox: { usedCpuSeconds: 0, included: 864_000, resetsAt: "2027-01-07T18:00:00.000Z" },
+        alone: {
+          usedSeconds: 0,
+          included: 540_000,
+          resetsAt: "2027-02-01T00:00:00.000Z",
+          awakeSeconds: 0,
+        },
+      },
+    });
+    expect(utcHtml).toContain("Resets Thursday, January 7, 6 PM UTC.");
+    expect(utcHtml).toContain("New hours from February 1, 12 AM UTC.");
+    expect(utcHtml).not.toContain("Included in your plan.");
+  });
 });

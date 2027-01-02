@@ -2298,6 +2298,44 @@ describe("Opensteer Cloud Computer on desktop", () => {
     );
   });
 
+  it("uses Main computer and sandboxes heading, reads plan.size, and hides dollars for a monthly plan", async () => {
+    const { page } = await openWorkspace(
+      {
+        alwaysOn: false,
+        workerLimit: 4,
+        workerAccess: { revision: 1, limit: 20 },
+        plan: {
+          size: { now: { memoryGiB: 8, processors: 2 }, next: { memoryGiB: 16, processors: 4 } },
+          diskGb: 50,
+          nextDiskGb: 125,
+          timeZone: "America/New_York",
+          sandbox: {
+            usedCpuSeconds: 172_800,
+            included: 864_000,
+            resetsAt: "2027-01-07T18:00:00.000Z",
+          },
+          alone: {
+            usedSeconds: 43_200,
+            included: 540_000,
+            resetsAt: "2027-02-01T00:00:00.000Z",
+            awakeSeconds: 90_000,
+          },
+        },
+      },
+      false,
+      true,
+    );
+    const card = page.querySelector("#linux-workspace")!.parentElement!;
+    expect(card.textContent).toContain("Main computer and sandboxes");
+    expect(card.textContent).toContain("8 GB, 2 processors, 50 GB disk");
+    expect(card.textContent).toContain("Restart now");
+    expect(card.textContent).toContain("For your own programs, like a website or a bot");
+    expect(card.textContent).not.toContain("Your agents’ computer");
+    expect(card.textContent).not.toContain("Stay small");
+    expect(card.textContent).not.toContain("May grow big");
+    expect(card.textContent).not.toContain("$");
+  });
+
   it("offers no checkout without a website to open it on", async () => {
     const page = await mount(bridgeFor(scene("none")), { portalOrigin: null });
     expect(button(page, "Continue to checkout").disabled).toBe(true);

@@ -494,7 +494,13 @@ export function registerCloudComputerPortal(
         ? {
             kind: "computer",
             plan: await store.planFor(account),
-            plans: current.given ? undefined : await store.planChanges.view(account, current.id),
+            plans: current.given
+              ? undefined
+              : await store.planChanges.view(
+                  account,
+                  current.id,
+                  current.status === "ready" ? current.workspace?.plan : undefined,
+                ),
             computer: current,
             openAction: await open(account, current),
           }
@@ -670,6 +676,8 @@ function workspaceRefusal(
       message,
     ) ||
     /^This computer can have up to [0-9]{1,3} GB of memory here\.$/u.test(message) ||
+    message === "This computer is on a monthly plan, so there is no daily dollar limit." ||
+    message === "This computer's size comes from its plan." ||
     message ===
       "This computer can't be kept running here. It sleeps when nothing is at work and wakes by itself when you need it." ||
     message === "We can't measure anybody's traffic right now. Until we can, nothing new starts.";

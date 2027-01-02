@@ -10,6 +10,7 @@ import {
   cloudComputerReasonSentence,
   cloudComputerEntryDetail,
   cloudComputerDeleteInput,
+  cloudComputerDeleteWarning,
   cloudComputerWebsite,
   cloudComputerSuspendDetail,
   cloudWords,
@@ -733,10 +734,7 @@ function ComputerStatus({
               cloudWords("cloud.delete.given")
             ) : (
               <>
-                {computer.personalLinux
-                  ? "Your Ubuntu computer, installed apps, files and extra computers will be deleted. Save any work you need to another computer first."
-                  : cloudWords("cloud.delete.linux")}{" "}
-                {cloudWords("cloud.delete.details")}
+                {cloudComputerDeleteWarning(computer)} {cloudWords("cloud.delete.details")}
               </>
             )}
           </p>

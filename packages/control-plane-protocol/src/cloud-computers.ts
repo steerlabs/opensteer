@@ -570,6 +570,53 @@ const linuxSize = z.object({
   usdPerHour: z.number().positive(),
 });
 
+/** One sandbox on a computer with a monthly plan. Never carries dollars. */
+export const LinuxSandboxSchema = z.object({
+  name: z.string().min(1).max(40),
+  state: z.enum(["starting", "running", "resting", "paused", "ended", "lost"]),
+  cpus: z.number().int().positive(),
+  memoryGiB: z.number().int().positive(),
+  purpose: z.string().max(100).optional(),
+  since: z.iso.datetime().optional(),
+  resumesAt: z.iso.datetime().optional(),
+  filesUntil: z.iso.datetime().optional(),
+});
+export type LinuxSandbox = z.infer<typeof LinuxSandboxSchema>;
+
+/** A size of the computer on a monthly plan, without hourly prices. */
+const linuxPlanSize = z.object({
+  memoryGiB: z.number().int().positive(),
+  processors: z.number().int().positive(),
+});
+
+/** Included monthly-plan numbers and sandboxes. Absent for computers without a plan. */
+export const LinuxPlanSchema = z.object({
+  size: z
+    .object({
+      now: linuxPlanSize,
+      next: linuxPlanSize.optional(),
+    })
+    .optional(),
+  diskGb: z.number().int().positive().optional(),
+  nextDiskGb: z.number().int().positive().optional(),
+  /** Owner's IANA time zone (from the computer's Home), for server-rendered notices. */
+  timeZone: portableTimeZone.optional(),
+  sandbox: z.object({
+    usedCpuSeconds: z.number().int().nonnegative(),
+    included: z.number().int().nonnegative(),
+    resetsAt: z.iso.datetime(),
+    pausedUntil: z.iso.datetime().optional(),
+  }),
+  alone: z.object({
+    usedSeconds: z.number().int().nonnegative(),
+    included: z.number().int().nonnegative(),
+    resetsAt: z.iso.datetime(),
+    awakeSeconds: z.number().int().nonnegative(),
+  }),
+  sandboxes: z.array(LinuxSandboxSchema).max(64).optional(),
+});
+export type LinuxPlan = z.infer<typeof LinuxPlanSchema>;
+
 export const LinuxWorkspaceSchema = z.object({
   revision: z.number().int().nonnegative(),
   state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
@@ -578,6 +625,8 @@ export const LinuxWorkspaceSchema = z.object({
   keepRunningOff: z.literal(true).optional().catch(undefined),
   /** This month's hours of running with nobody there are used up, until then. Nothing but its person and agents keeps it awake. */
   aloneUsedUpUntil: z.iso.datetime().optional().catch(undefined),
+  /** Flat monthly plan usage, disk size and sandboxes. Absent when there is no plan. */
+  plan: LinuxPlanSchema.optional().catch(undefined),
   autoWake: z.literal(true).optional(),
   /** On a failed start, the computer is off and the provider is retrying for capacity. */
   noMachine: z.literal(true).optional().catch(undefined),

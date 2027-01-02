@@ -1028,14 +1028,32 @@ integration("Cloud Computer website pages", () => {
     change.mockClear();
     const path = "/cloud-computer/workspace";
     const twenty = { id, revision: "7", action: "worker-day", usd: "20" };
+    const originalWorkspace = workspaces.get(id)!;
+    workspaces.set(id, {
+      ...originalWorkspace,
+      size: { now: { memoryGiB: 8, processors: 2, usdPerHour: 1 }, mayGrowBig: true },
+      plan: {
+        size: { now: { memoryGiB: 8, processors: 2 }, next: { memoryGiB: 16, processors: 4 } },
+        diskGb: 60,
+        nextDiskGb: 90,
+        sandbox: { usedCpuSeconds: 0, included: 7200, resetsAt: now.toISOString() },
+        alone: { usedSeconds: 0, included: 3600, awakeSeconds: 0, resetsAt: now.toISOString() },
+      },
+    });
     const paid = await cloud.show(id);
-    expect(paid).toHaveProperty("workspace");
+    expect(paid).toHaveProperty("workspace.plan.size.next.memoryGiB", 16);
+    expect(paid).not.toHaveProperty("workspace.size");
+    const plannedPage = await page("/cloud-computer", owner);
+    expect(plannedPage.body).toContain("8 GB, 2 processors, 60 GB disk");
+    expect(plannedPage.body).toContain("Changes to 16 GB, 4 processors and a 90 GB disk");
+    expect(plannedPage.body).not.toContain("an hour while it runs");
     expect(paid).not.toHaveProperty("workspace.workerDayUsd");
     for (const action of [{ kind: "growth", big: true }, { kind: "keep-size" }] as const)
       await expect(
         cloud.changeWorkspace(id, owner.id, { revision: 7, change: action }),
-      ).rejects.toThrow("plan sets the size");
+      ).rejects.toThrow("size comes from its plan");
     // Computers without a purchased plan keep their daily settings.
+    workspaces.set(id, originalWorkspace);
     await database
       .updateTable("cloudComputers")
       .where("id", "=", id)

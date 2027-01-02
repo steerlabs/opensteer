@@ -19,23 +19,52 @@ export function updateRestartNotice(workspace: LinuxWorkspace) {
   return `An update needs a restart. ${when} Programs left open will close.`;
 }
 
-const name = ({ memoryGiB, processors }: Size) => `${memoryGiB} GB, ${processors} processors`;
+const name = ({ memoryGiB, processors }: Pick<Size, "memoryGiB" | "processors">) =>
+  `${memoryGiB} GB, ${processors} processors`;
 
 /**
  * The computer's size, what it changes to at its next stop, and the owner's leave for more. One
  * that was `given` costs its owner nothing, so it names no price.
  */
 export function sizeView(workspace: LinuxWorkspace, given = false) {
-  const { size, state } = workspace;
-  if (!size) return undefined;
+  const { size, state, plan } = workspace;
   const risk = sharedFolderPowerWarning(workspace);
+  const restart: Change = { kind: "resize" };
+  if (plan) {
+    if (!plan.size) return undefined;
+    const { now, next } = plan.size;
+    const title = plan.diskGb ? `${name(now)}, ${plan.diskGb} GB disk` : name(now);
+    const detail = next
+      ? [
+          `Changes to ${name(next)}${plan.nextDiskGb ? ` and a ${plan.nextDiskGb} GB disk` : ""} after you shut it down and start it again. Sleep and wake keeps the current size.`,
+          risk,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : plan.nextDiskGb
+        ? [
+            `Your disk grows to ${plan.nextDiskGb} GB after you shut it down and start it again. Sleep and wake keeps the current disk.`,
+            risk,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : "Included in your plan.";
+    return {
+      title,
+      detail,
+      ...(next && state === "running" ? { restart } : {}),
+      growth: undefined,
+      growthOn: false,
+      growthDetail: null,
+    };
+  }
+  if (!size) return undefined;
+  const { now, next, larger, largest, mayGrowBig } = size;
   const costs = ({ usdPerHour }: Size, before: string) =>
     given ? "" : `${before}about $${usdPerHour.toFixed(2)} an hour while it runs`;
-  const { now, next, larger, largest, mayGrowBig } = size;
   const grows = next !== undefined && next.memoryGiB > now.memoryGiB;
   // Above the ordinary sizes it stays only with its owner's leave.
   const mayStay = mayGrowBig || !larger || now.memoryGiB < larger.memoryGiB;
-  const restart: Change = { kind: "resize" };
   const keep: Change = { kind: "keep-size" };
   const growth: Change = { kind: "growth", big: !mayGrowBig };
   return {

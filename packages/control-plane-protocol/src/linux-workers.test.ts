@@ -78,3 +78,142 @@ it("offers the current daily amount and choices through the Account maximum", ()
     "daily limit",
   );
 });
+
+it("shows sandbox hours and list without dollars for a computer on a monthly plan", () => {
+  const basePlan = {
+    diskGb: 50,
+    sandbox: {
+      usedCpuSeconds: 172_800, // 12 hours of a 4-processor sandbox
+      included: 864_000, // 60 hours of a 4-processor sandbox
+      resetsAt: "2027-01-07T18:00:00.000Z",
+    },
+    alone: {
+      usedSeconds: 43_200,
+      included: 540_000,
+      resetsAt: "2027-02-01T00:00:00.000Z",
+      awakeSeconds: 100_000,
+    },
+    sandboxes: [
+      { name: "tests", state: "running" as const, cpus: 4, memoryGiB: 16, purpose: "unit tests" },
+      { name: "proto", state: "resting" as const, cpus: 8, memoryGiB: 32 },
+    ],
+  };
+  const planned = {
+    ...workspace,
+    activeWorkers: 1,
+    workersTodayUsd: 2.5,
+    workerDayUsd: 10,
+    workerDayMostUsd: 10,
+    plan: basePlan,
+  };
+  const view = workersView(planned, "personal", "America/New_York");
+  expect(view).toMatchObject({
+    title: "Sandboxes",
+    offTitle: "Turn off sandboxes",
+    on: true,
+    detail:
+      "1 running now. 12 of 60 hours of a 4-processor sandbox used this week. Resets Thursday, January 7, 1 PM.",
+    warning:
+      "Running sandboxes stop and their open programs close. Sleeping sandboxes stay asleep, and saved files stay. You can turn sandboxes back on any time.",
+    sandboxes: [
+      {
+        name: "tests",
+        status: "Running",
+        detail: "4 processors, 16 GB · unit tests",
+        state: "running",
+      },
+      { name: "proto", status: "Sleeping", detail: "8 processors, 32 GB", state: "resting" },
+    ],
+  });
+  expect(view?.day).toBeUndefined();
+  expect(JSON.stringify(view)).not.toContain("$");
+  expect(JSON.stringify(view)).not.toContain("UTC");
+
+  // Second time zone (Tokyo: UTC+9 -> next day 3 AM) and missing time zone (explicit UTC).
+  expect(workersView(planned, "personal", "Asia/Tokyo")?.detail).toBe(
+    "1 running now. 12 of 60 hours of a 4-processor sandbox used this week. Resets Friday, January 8, 3 AM.",
+  );
+  expect(workersView(planned, "personal", null)?.detail).toBe(
+    "1 running now. 12 of 60 hours of a 4-processor sandbox used this week. Resets Thursday, January 7, 6 PM UTC.",
+  );
+
+  // Clock change days (US DST spring-forward 2027-03-14 and fall-back 2027-11-07).
+  const springBefore = workersView(
+    {
+      ...planned,
+      plan: {
+        ...basePlan,
+        sandbox: { ...basePlan.sandbox, pausedUntil: "2027-03-14T06:30:00.000Z" },
+      },
+    },
+    "personal",
+    "America/New_York",
+  );
+  expect(springBefore?.detail).toContain("Sunday, March 14, 1:30 AM.");
+  const springAfter = workersView(
+    {
+      ...planned,
+      plan: {
+        ...basePlan,
+        sandbox: { ...basePlan.sandbox, pausedUntil: "2027-03-14T07:30:00.000Z" },
+      },
+    },
+    "personal",
+    "America/New_York",
+  );
+  expect(springAfter?.detail).toContain("Sunday, March 14, 3:30 AM.");
+  const fallBack = workersView(
+    {
+      ...planned,
+      plan: {
+        ...basePlan,
+        sandbox: { ...basePlan.sandbox, pausedUntil: "2027-11-07T07:00:00.000Z" },
+      },
+    },
+    "personal",
+    "America/New_York",
+  );
+  expect(fallBack?.detail).toContain("Sunday, November 7, 2 AM.");
+
+  // Weekly limit reached, still on daily 4 hours of a 4-processor sandbox.
+  const daily = workersView(
+    {
+      ...planned,
+      plan: { ...basePlan, sandbox: { ...basePlan.sandbox, usedCpuSeconds: 864_000 } },
+    },
+    "linux",
+    "America/New_York",
+  );
+  expect(daily?.detail).toBe(
+    "This week’s 60 full speed hours of a 4-processor sandbox are used up. You still get 4 hours a day of a 4-processor sandbox at no extra charge. Full speed hours reset Thursday, January 7, 1 PM.",
+  );
+
+  // Paused at daily limit: first what happens now, then when it's back, then what one can do.
+  const paused = workersView(
+    {
+      ...planned,
+      plan: {
+        ...basePlan,
+        sandbox: {
+          ...basePlan.sandbox,
+          usedCpuSeconds: 921_600,
+          pausedUntil: "2027-01-03T00:00:00.000Z",
+        },
+      },
+    },
+    "linux",
+    "America/New_York",
+  );
+  expect(paused?.detail).toBe(
+    "Sandboxes are paused with open programs kept. They resume automatically on Saturday, January 2, 7 PM. You can keep working on your main computer meanwhile.",
+  );
+
+  // Plan with 0 sandbox hours hides the dead toggle completely.
+  expect(
+    workersView({
+      ...workspace,
+      activeWorkers: 0,
+      plan: { ...basePlan, sandbox: { ...basePlan.sandbox, included: 0 }, sandboxes: [] },
+    }),
+  ).toBeUndefined();
+});

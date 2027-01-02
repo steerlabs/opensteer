@@ -1,23 +1,31 @@
 import {
   cloudWords,
+  formatPlanHours,
+  formatPlanMoment,
   linuxIdleBlockerDetail,
   sharedFolderPowerWarning,
+  type LinuxPlan,
   type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 
 export {
   cloudComputerCopy,
+  cloudComputerDeleteWarning,
   cloudComputerLapseSentence,
   cloudComputerPriceLine,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
+  cloudComputerStopWorkersWarning,
   cloudComputerSuspendWarning,
   cloudWords,
+  formatPlanHours,
+  formatPlanMoment,
   growthTitle,
   personalLinuxStatus,
   personalComputerPower,
   restartDetail,
+  sandboxesTitle,
   sizeView,
   workersDayChange,
   workersDayDetail,
@@ -26,6 +34,13 @@ export {
   workersView,
   type CloudComputerCopyId,
 } from "@opensteer/control-plane-protocol";
+
+export function planAloneSummary(plan: LinuxPlan, timeZone?: string | null): string {
+  const used = formatPlanHours(plan.alone.usedSeconds / 3600);
+  const included = formatPlanHours(plan.alone.included / 3600);
+  const until = formatPlanMoment(plan.alone.resetsAt, { timeZone });
+  return `For your own programs, like a website or a bot, that should go on when nobody’s there. Your plan has ${included} hours a month for that. ${used} used, new ones from ${until}.`;
+}
 
 /** Only a confirmed reset time can replace a wake offer. No traffic amount or notice implies one. */
 export function trafficRestLabel(until: string | undefined, now = new Date()): string | undefined {
@@ -106,7 +121,11 @@ export function linuxWakeDetail(workspace: LinuxWorkspace): string {
 export const linuxKeepStoppedDetail =
   "Prevent automatic wakeups until you start Linux again. This turns Linux fully off. Any work held only in memory is lost.";
 
-export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = false): string {
+export function linuxAvailabilityDetail(
+  workspace: LinuxWorkspace,
+  personal = false,
+  timeZone?: string | null,
+): string {
   const { state, device, alwaysOn, autoWake, idleMinutes, idleCheckAt, activeWorkers } = workspace;
   const subject = personal ? "Your computer" : "Linux";
   const target = personal ? "your computer" : "Linux";
@@ -121,13 +140,31 @@ export function linuxAvailabilityDetail(workspace: LinuxWorkspace, personal = fa
       ? "Confirm the power state before changing this setting."
       : "Start or stop Linux before changing this setting.";
   if (alwaysOn && workspace.aloneUsedUpUntil) {
-    const until = new Date(workspace.aloneUsedUpUntil).toLocaleDateString(undefined, {
-      month: "long",
-      day: "numeric",
-      timeZone: "UTC",
-    });
+    const until = formatPlanMoment(workspace.aloneUsedUpUntil, { timeZone });
     const quiet = idleMinutes ? `${idleMinutes} quiet minutes` : "a quiet time";
-    return `This month’s hours of running with nobody there are used up. Until ${until} (UTC), ${target} sleeps after ${quiet} with everything left open, and wakes when you need it.`;
+    return `This month’s hours of running with nobody there are used up. Until ${until}, ${target} sleeps after ${quiet} with everything left open, and wakes when you need it.`;
+  }
+  if (workspace.plan) {
+    if (workspace.plan.alone.included === 0) {
+      return "Sleeps when idle and wakes by itself whenever you or an agent need it.";
+    }
+    const alone = planAloneSummary(workspace.plan, timeZone);
+    if (alwaysOn) {
+      return state === "stopped"
+        ? `After you start your main computer, it stays awake when nobody’s there. ${alone}`
+        : `Stays awake when nobody’s there. ${alone}`;
+    }
+    if (state === "stopped" && autoWake)
+      return `Wakes by itself for you or an agent; turning this on wakes it now. ${alone}`;
+    if (state === "stopped") return `Start your main computer when you’re ready. ${alone}`;
+    if (state === "running" && device === "offline")
+      return "Automatic sleep waits until your main computer reconnects. You can still shut it down manually.";
+    const idlePeriod = idleMinutes
+      ? `${idleMinutes} ${idleMinutes === 1 ? "minute" : "minutes"} of inactivity`
+      : "an idle period";
+    if (state === "running" && activeWorkers)
+      return `Stays awake while sandboxes run, then sleeps after ${idlePeriod} and wakes by itself when needed. ${alone}`;
+    return alone;
   }
   if (alwaysOn) {
     return state === "stopped"

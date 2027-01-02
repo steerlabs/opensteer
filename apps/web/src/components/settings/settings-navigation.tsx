@@ -78,10 +78,13 @@ function SearchResults({ query }: { query: string }) {
       name: !!snapshot.ownerProfile,
       company: !!snapshot.company,
       linux: !!workspace && !personalLinux,
-      personalLinux: personalLinux && !!workspace && workspace.state !== "available",
+      personalLinux:
+        personalLinux && !!workspace && !workspace.plan && workspace.state !== "available",
+      plannedLinux: Boolean(workspace?.plan && workspace.state !== "available"),
       linuxSsh: !!connection,
       linuxSshWake: showSshWake,
-      linuxWorkers: Boolean(workspace && workersView(workspace)),
+      linuxWorkers: Boolean(workspace && !workspace.plan && workersView(workspace)),
+      sandboxes: Boolean(workspace?.plan && workersView(workspace)),
     },
     access.data,
   );

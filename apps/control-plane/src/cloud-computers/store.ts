@@ -4791,7 +4791,7 @@ export class CloudComputerStore {
         row.computerPlan &&
         (request.change.kind === "growth" || request.change.kind === "keep-size")
       )
-        throw new ControlPlaneError("conflict", "Your computer plan sets the size.");
+        throw new ControlPlaneError("conflict", "This computer's size comes from its plan.");
       if (row.personalLinux && !row.workspaceAllocated)
         throw new ControlPlaneError("conflict", "Your Cloud Computer is still being set up.");
       if (

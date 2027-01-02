@@ -176,7 +176,11 @@ export class PlanChanges {
     );
   }
 
-  async view(account: ControlPlaneAccountId, id: CloudComputerId) {
+  async view(
+    account: ControlPlaneAccountId,
+    id: CloudComputerId,
+    plan?: import("@opensteer/control-plane-protocol").LinuxPlan,
+  ) {
     const row = await this.#db
       .selectFrom("cloudComputers")
       .selectAll()
@@ -197,7 +201,8 @@ export class PlanChanges {
         waiting.expiresAt > this.#now(),
       ),
       tax: this.#options.tax,
-      usage: await this.#options.usage(id).catch(() => undefined),
+      // The workspace settings already show plan.size and the disk on this page.
+      usage: plan?.size ? undefined : await this.#options.usage(id).catch(() => undefined),
       targets: waiting || !row.renewsAt ? [] : await this.#targets(row),
     };
   }
