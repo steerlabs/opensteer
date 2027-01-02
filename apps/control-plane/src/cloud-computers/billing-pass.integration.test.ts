@@ -309,6 +309,22 @@ integration("the billing pass", () => {
     expect(await row(id)).toMatchObject({ state: "active", billingGraceUntil: null });
   });
 
+  it("measures the form allowance from recovery, not the grace deadline", async () => {
+    const { account, id, order, deadline } = await failRenewal();
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      latest_invoice: { ...open, status: "paid" },
+    });
+    await cloud.reconcileBilling(failed);
+    expect((await row(id)).billingRecoveredAt).toEqual(f.now);
+    later(5 * 60_000);
+    await cloud.reconcileBilling(failed);
+    await expect(cloud.cancelRenewal(account.id, id, deadline)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(stripe.cancelAtPeriodEnd).not.toHaveBeenCalled();
+  });
+
   it("lets Stripe resume a paid subscription before the deadline", async () => {
     const { id, order, deadline } = await failRenewal();
     const paid = { ...open, status: "paid" as const };

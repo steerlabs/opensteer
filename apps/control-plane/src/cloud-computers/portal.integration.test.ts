@@ -403,7 +403,7 @@ integration("Cloud Computer website pages", () => {
     );
   });
 
-  it.each(["unpaid", "during", "before"] as const)(
+  it.each(["unpaid", "during", "before", "stale"] as const)(
     "confirms cancellation against the shown renewal, payment %s",
     async (payment) => {
       const person = await signIn();
@@ -433,16 +433,32 @@ integration("Cloud Computer website pages", () => {
         (await post(path, person, { ...fields, until: new Date(0).toISOString() })).status,
       ).toBe(409);
       expect(stripe.cancel).not.toHaveBeenCalled();
-      if (payment === "before") {
-        subscriptions.set(id, current);
+      const paid = {
+        ...current,
+        latest_invoice: {
+          id: "in_due",
+          status: "paid" as const,
+          attempt_count: 2,
+          billing_reason: "subscription_cycle",
+        },
+      };
+      if (payment === "before" || payment === "stale") {
+        subscriptions.set(id, paid);
         await pass();
+        if (payment === "stale") {
+          await database
+            .updateTable("cloudComputers")
+            .set({ billingRecoveredAt: new Date(Date.now() - 5 * 60_000) })
+            .where("id", "=", computer!.id)
+            .execute();
+          expect((await post(path, person, fields)).status).toBe(409);
+          expect(stripe.cancelAtPeriodEnd).not.toHaveBeenCalled();
+          return;
+        }
       }
       if (payment === "during")
         stripe.voidInvoice.mockImplementationOnce(async () => {
-          subscriptions.set(id, {
-            ...current,
-            latest_invoice: { id: "in_due", status: "paid", attempt_count: 2 },
-          });
+          subscriptions.set(id, paid);
           return "paid" as const;
         });
       const response = await post(path, person, fields);

@@ -76,6 +76,7 @@ export interface CloudComputerTable {
   billingPaidUntil: Generated<Date | null>;
   /** Identifies the notice even if payment reached us just before the form did. */
   billingLastGraceUntil: Generated<Date | null>;
+  billingRecoveredAt: Generated<Date | null>;
   /** A confirmed request survives a lost Stripe response. */
   billingCancelRequested: Generated<boolean>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */

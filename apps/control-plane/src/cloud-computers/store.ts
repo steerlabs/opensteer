@@ -1013,7 +1013,7 @@ export class CloudComputerStore {
       .where((eb) =>
         eb.or([
           eb("billingGraceUntil", "=", until),
-          eb("billingLastGraceUntil", ">", new Date(+this.#now() - renewalConfirmationMs)),
+          eb("billingRecoveredAt", ">", new Date(+this.#now() - renewalConfirmationMs)),
         ]),
       )
       .where("billingStatus", "=", "active")
@@ -1280,6 +1280,7 @@ export class CloudComputerStore {
             billingStatus: billing,
             billingGraceUntil: null,
             billingLastGraceUntil: null,
+            billingRecoveredAt: null,
             billingGraceInvoice: null,
             billingPaidUntil: null,
             billingCancelRequested: false,
@@ -1800,16 +1801,18 @@ export class CloudComputerStore {
     } else if (deadline) {
       status = samePlan ? "active" : "inactive";
     }
+    const billingRecoveredAt =
+      status === "active" && !billingGraceUntil && !row.billingCancelRequested && !billingPaidUntil
+        ? row.billingGraceUntil
+          ? now
+          : row.billingRecoveredAt
+        : null;
     const billingLastGraceUntil =
       billingGraceUntil ??
-      (status === "canceled" && (row.billingGraceUntil || row.billingStatus === "canceled")
+      (billingRecoveredAt ||
+      (status === "canceled" && (row.billingGraceUntil || row.billingStatus === "canceled"))
         ? row.billingLastGraceUntil
-        : status === "active" &&
-            !row.billingCancelRequested &&
-            row.billingLastGraceUntil &&
-            +row.billingLastGraceUntil + renewalConfirmationMs > +now
-          ? row.billingLastGraceUntil
-          : null);
+        : null);
     const billingGraceInvoice = billingGraceUntil ? invoiceId : null;
     const renewsAt =
       billingGraceUntil || billingPaidUntil || row.billingCancelRequested
@@ -1829,6 +1832,7 @@ export class CloudComputerStore {
           : (row.billingLapsedAt ?? now);
     if (
       !row.billingCancelRequested &&
+      billingRecoveredAt?.getTime() === row.billingRecoveredAt?.getTime() &&
       billingLastGraceUntil?.getTime() === row.billingLastGraceUntil?.getTime() &&
       billingPaidUntil?.getTime() === row.billingPaidUntil?.getTime() &&
       billingGraceInvoice === row.billingGraceInvoice &&
@@ -1845,6 +1849,7 @@ export class CloudComputerStore {
         billingStatus: status,
         billingGraceUntil,
         billingLastGraceUntil,
+        billingRecoveredAt,
         billingGraceInvoice,
         billingPaidUntil,
         billingCancelRequested: false,
