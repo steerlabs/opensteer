@@ -30,10 +30,14 @@ export interface PlanChange {
   date: number;
   end: number;
   due: number;
+  credit: number;
+  tax: Options["tax"];
+  upgradeInvoice?: string;
+  expiresAt?: number | undefined;
   automaticTax: boolean;
-  stage: "quoted" | "sending" | "pending";
+  stage: "quoted" | "sending" | "pending" | "canceling" | "refunding";
   retryAt: number;
-  pay?: string;
+  pay?: string | undefined;
 }
 
 const refresh = () =>
@@ -47,7 +51,7 @@ const lifetime = 5 * 60;
 const beforeRenewal = 120;
 const retryDelay = 45;
 
-function active(row: Computer) {
+function entitled(row: Computer) {
   return (
     row.computerPlan &&
     row.accountId &&
@@ -62,6 +66,12 @@ function active(row: Computer) {
     !row.operatorSuspension &&
     !row.browserOnly
   );
+}
+
+function active(
+  row: Computer & { billingCancelRequested?: boolean; billingPaidUntil?: Date | null },
+) {
+  return entitled(row) && !row.billingCancelRequested && !row.billingPaidUntil && row.renewsAt;
 }
 
 function eligible(row: Computer, sub: StripeSubscription, now: number) {
@@ -83,8 +93,7 @@ function eligible(row: Computer, sub: StripeSubscription, now: number) {
     item.current_period_end <= now + beforeRenewal ||
     (row.nextPlan && row.nextPlan.at !== item.current_period_end) ||
     !invoice?.id ||
-    (invoice.status !== "paid" &&
-      !(invoice.status === "void" && invoice.billing_reason === "subscription_update"))
+    (invoice.status !== "paid" && invoice.status !== "void")
   )
     return;
   return { item: item.id, invoice: invoice.id, end: item.current_period_end };
@@ -106,7 +115,11 @@ function samePurchase(a: Computer, b: Computer) {
 interface Options {
   stripe: StripeBilling;
   now: () => Date;
-  offers: (db: Db) => Promise<ComputerOffer[] | null>;
+  usage: NonNullable<
+    import("../cloud-computers/workspace-provider.js").WorkspaceProvider["computerUsage"]
+  >;
+  tax: import("../cloud-computers/stripe.js").StripeTax;
+  offers: (db: Db, current: ComputerOffer) => Promise<ComputerOffer[] | null>;
   lock: (tx: Tx, id: CloudComputerId) => Promise<Computer>;
   apply: (tx: Tx, id: CloudComputerId, plan: ComputerOffer) => Promise<void>;
   attention: (message: string) => void;
@@ -149,7 +162,7 @@ export class PlanChanges {
     const current = row.computerPlan;
     const stripe = this.#options.stripe;
     if (!current || !active(row) || !stripe.previewPlan || !stripe.changePlan) return [];
-    const offers = await this.#options.offers(db);
+    const offers = await this.#options.offers(db, current);
     if (!offers) return [];
     if (row.nextPlan) return [current];
     return offers.filter(
@@ -170,17 +183,25 @@ export class PlanChanges {
       .executeTakeFirst();
     if (!row?.computerPlan || row.deletionRequestedAt || row.tombstonedAt) return;
     const change = row.planChange;
-    const waiting = active(row) && change && change.stage !== "quoted" ? change : null;
+    const waiting = change && change.stage !== "quoted" ? change : null;
     return {
       current: row.computerPlan,
       next: row.nextPlan,
       waiting,
+      payable: Boolean(
+        active(row) &&
+        waiting?.stage === "pending" &&
+        waiting.expiresAt &&
+        waiting.expiresAt > this.#now(),
+      ),
+      tax: this.#options.tax,
+      usage: await this.#options.usage(id).catch(() => undefined),
       targets: waiting || !row.renewsAt ? [] : await this.#targets(row),
     };
   }
 
   async #amount(row: Computer, change: PlanChange) {
-    if (change.kind !== "up") return 0;
+    if (change.kind !== "up") return { due: 0, credit: 0 };
     const stripe = this.#options.stripe;
     if (!stripe.previewPlan) throw unavailable();
     return stripe.previewPlan({
@@ -209,6 +230,8 @@ export class PlanChanges {
       target,
       from: row.stripePriceId,
       due: 0,
+      credit: 0,
+      tax: this.#options.tax,
       automaticTax: sub.automatic_tax?.enabled ?? false,
       stage: "quoted",
       retryAt: 0,
@@ -218,7 +241,8 @@ export class PlanChanges {
           ? "up"
           : "down",
     };
-    change.due = await this.#amount(row, change);
+    if (change.kind === "down") await this.#restorable(row.computerPlan);
+    Object.assign(change, await this.#amount(row, change));
     await this.#db.transaction().execute(async (tx) => {
       const held = await this.#options.lock(tx, id);
       if (!active(held) || !samePurchase(row, held)) throw refresh();
@@ -229,6 +253,38 @@ export class PlanChanges {
         .execute();
     });
     return change;
+  }
+
+  async #restorable(plan: ComputerOffer) {
+    try {
+      await this.#options.stripe.validateOffer(plan.priceId, plan);
+    } catch {
+      throw new ControlPlaneError(
+        "conflict",
+        "We can’t confirm that you could restore your current price. Please keep your current plan for now.",
+      );
+    }
+  }
+
+  async cancel(account: ControlPlaneAccountId, id: CloudComputerId, key: string) {
+    const subscription = await this.#db.transaction().execute(async (tx) => {
+      const held = await this.#options.lock(tx, id);
+      const change = held.planChange;
+      if (
+        held.accountId !== account ||
+        change?.key !== key ||
+        change.stage !== "pending" ||
+        !change.expiresAt
+      )
+        throw refresh();
+      await tx
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ planChange: JSON.stringify({ ...change, stage: "canceling", pay: undefined }) })
+        .execute();
+      return held.stripeSubscriptionId;
+    });
+    await this.reconcile(this.#db, subscription, false);
   }
 
   async confirm(account: ControlPlaneAccountId, id: CloudComputerId, key: string) {
@@ -243,12 +299,11 @@ export class PlanChanges {
     const current = (await this.#targets(row, db)).find(
       (p) => offerVersion(p) === offerVersion(change.target),
     );
-    if (
-      !current ||
-      this.#now() >= change.date + lifetime ||
-      (await this.#amount(row, change)) !== change.due
-    )
+    if (!current || this.#now() >= change.date + lifetime || change.tax !== this.#options.tax)
       throw refresh();
+    const amount = await this.#amount(row, change);
+    if (amount.due !== change.due || amount.credit !== change.credit) throw refresh();
+    if (change.kind === "down") await this.#restorable(row.computerPlan!);
     if (change.kind === "restore") await stripe.validateOffer(current.priceId, current);
     const sub = await this.#subscription(row);
     const period = eligible(row, sub, this.#now());
@@ -296,14 +351,23 @@ export class PlanChanges {
       .selectFrom("cloudComputers")
       .selectAll()
       .where("stripeSubscriptionId", "=", subscription)
-      .where("tombstonedAt", "is", null)
-      .where("deletionRequestedAt", "is", null)
       .where((eb) => eb.or([eb("planChange", "is not", null), eb("nextPlan", "is not", null)]))
       .executeTakeFirst();
-    if (!row?.computerPlan || row.leftAt) return;
+    if (!row?.computerPlan) return;
+    try {
+      await this.#finish(db, row, retry);
+    } catch (error) {
+      this.#options.attention(`Could not finish the plan change for ${row.id}.`);
+      throw error;
+    }
+  }
+
+  async #finish(db: Db, row: Computer, retry: boolean) {
     const change = row.planChange;
     const now = this.#now();
     if ((!change || change.stage === "quoted") && (!row.nextPlan || now < row.nextPlan.at)) return;
+    const upgrading = change?.kind === "up" && change.stage !== "quoted";
+    if (!upgrading && (row.leftAt || row.deletionRequestedAt || row.tombstonedAt)) return;
     const sub = await this.#subscription(row);
     const invoice = sub.latest_invoice;
     const item = sub.items.data[0];
@@ -320,6 +384,9 @@ export class PlanChanges {
       await this.#send(db, row, change);
       return;
     }
+    if (upgrading) return this.#upgrade(db, row, change, sub);
+    if (change && !matches(change.target) && !matchesPrice(sub, change.from, row.billingCurrency))
+      this.#options.attention(`Unexpected price during plan change for ${row.id}.`);
     await db.transaction().execute(async (tx) => {
       const held = await this.#options.lock(tx, row.id);
       if (!samePurchase(row, held) || held.deletionRequestedAt || held.tombstonedAt || held.leftAt)
@@ -344,23 +411,7 @@ export class PlanChanges {
         !sub.pending_update
       ) {
         const target = change.target;
-        if (change.kind === "up") {
-          if (
-            !invoice?.id ||
-            invoice.id === change.invoice ||
-            invoice.status !== "paid" ||
-            invoice.currency !== target.currency ||
-            !invoice.lines?.data.some(
-              (line) => line.pricing?.price_details?.price === target.priceId,
-            )
-          )
-            return;
-          if (invoice.billing_reason === "subscription_update" && invoice.amount_due !== change.due)
-            this.#options.attention(
-              "A paid plan change differs from the confirmed invoice preview.",
-            );
-          await apply(target);
-        } else if (change.kind === "restore") {
+        if (change.kind === "restore") {
           // Stripe might have renewed at the lower price just before the restore.
           // Keep exactly that paid period small, then require a paid renewal at the larger price.
           if (
@@ -426,41 +477,135 @@ export class PlanChanges {
         return;
       }
       if (!change || !matchesPrice(sub, change.from, row.billingCurrency)) return;
-      // Invoice payment and application of a pending update can be observed separately.
-      // Keep the intent until the item agrees. Never retry an invoice that was already paid.
-      const paidBeforeApplication =
-        change.kind === "up" &&
-        invoice?.status === "paid" &&
-        invoice.id !== change.invoice &&
-        invoice.billing_reason === "subscription_update" &&
-        invoice.lines?.data.some(
-          (line) => line.pricing?.price_details?.price === change.target.priceId,
-        );
-      if (sub.pending_update || paidBeforeApplication) {
-        const pay =
-          invoice?.status === "open" &&
-          invoice.billing_reason === "subscription_update" &&
-          invoice.id !== change.invoice &&
-          invoice.amount_due === change.due &&
-          invoice.currency === change.target.currency &&
-          invoice.lines?.data.some(
-            (line) => line.pricing?.price_details?.price === change.target.priceId,
-          )
-            ? invoice.hosted_invoice_url
-            : null;
-        await write
+      if (now >= change.date + lifetime || (item?.current_period_start ?? 0) >= change.end)
+        await write.set({ planChange: null }).execute();
+    });
+  }
+
+  async #upgrade(db: Db, row: Computer, change: PlanChange, sub: StripeSubscription) {
+    const { stripe, attention } = this.#options;
+    const now = this.#now();
+    const target = change.target;
+    const changed =
+      matchesPrice(sub, target.priceId, target.currency) && sub.items.data[0]?.id === change.item;
+    const previous = matchesPrice(sub, change.from, row.billingCurrency);
+    const belongs = (invoice: NonNullable<StripeSubscription["latest_invoice"]>) =>
+      invoice.id &&
+      invoice.id !== change.invoice &&
+      (!change.upgradeInvoice || invoice.id === change.upgradeInvoice) &&
+      invoice.billing_reason === "subscription_update" &&
+      invoice.currency === target.currency &&
+      invoice.lines?.data.some(
+        (line) =>
+          line.pricing?.price_details?.price === target.priceId &&
+          line.period.start === change.date &&
+          line.period.end === change.end,
+      );
+    const latest = sub.latest_invoice;
+    let bill = latest && belongs(latest) ? latest : undefined;
+    if (
+      !bill &&
+      (latest?.id !== change.invoice || change.upgradeInvoice || changed || sub.pending_update)
+    ) {
+      if (!stripe.planInvoices) throw unavailable();
+      const found = (await stripe.planInvoices(sub.id, change.date, change.upgradeInvoice)).filter(
+        belongs,
+      );
+      if (found.length > 1) throw unavailable();
+      bill = found[0];
+    }
+    // A different reconciler may already have applied this payment, or the
+    // owner may have cancelled while we read Stripe. Decide under the Home lock.
+    const save = async (next: PlanChange | null, apply = false) =>
+      db.transaction().execute(async (tx) => {
+        const held = await this.#options.lock(tx, row.id);
+        if (
+          !samePurchase(row, held) ||
+          Boolean(entitled(held)) !== Boolean(entitled(row)) ||
+          Boolean(active(held)) !== Boolean(active(row))
+        )
+          return false;
+        if (apply && held.workspaceAllocated) await this.#options.apply(tx, row.id, target);
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", row.id)
           .set({
-            planChange: JSON.stringify({ ...change, stage: "pending", pay: pay ?? undefined }),
+            planChange: next ? JSON.stringify(next) : null,
+            ...(apply
+              ? { computerPlan: JSON.stringify(target), stripePriceId: target.priceId }
+              : {}),
           })
           .execute();
-      } else if (
-        change.stage === "pending" ||
-        now >= change.date + lifetime ||
-        (invoice?.status === "void" && invoice.id !== change.invoice) ||
-        (item?.current_period_start ?? 0) >= change.end
-      ) {
-        await write.set({ planChange: null }).execute();
+        return true;
+      });
+    if (!bill?.id) {
+      if (changed || !previous || sub.pending_update || change.upgradeInvoice) {
+        attention(`Could not identify the upgrade invoice for ${row.id}.`);
+        return;
       }
+      if (now >= change.date + lifetime || now >= change.end) await save(null);
+      return;
+    }
+    const amountMatches = bill.amount_due === change.due;
+    if (!amountMatches)
+      attention(`The plan invoice differs from the confirmed amount for ${row.id}.`);
+    const tracked = { ...change, upgradeInvoice: bill.id, pay: undefined, expiresAt: undefined };
+    if (bill.status === "void") {
+      await save(null);
+      return;
+    }
+    const current = sub.status === "active" && !sub.pause_collection;
+    if (bill.status === "paid") {
+      if (change.stage === "refunding" || !entitled(row) || !current) {
+        attention(`Refunding a paid plan change that cannot be applied to ${row.id}.`);
+        const refund = { ...tracked, stage: "refunding" as const };
+        if (change.stage !== "refunding") {
+          if (await save(refund)) await this.reconcile(db, sub.id, false);
+          return;
+        }
+        if (!stripe.refundPlanInvoice || !(await stripe.refundPlanInvoice(bill)))
+          throw unavailable();
+        if (changed && sub.status !== "canceled" && !row.deletionRequestedAt) {
+          if (!stripe.changePlan) throw unavailable();
+          await stripe.changePlan({
+            item: change.item,
+            subscription: sub.id,
+            price: change.from,
+            date: null,
+            key: "restore-" + change.key,
+          });
+        }
+        await save(null);
+        return;
+      }
+      if (changed && !sub.pending_update) await save(null, true);
+      else {
+        if (!previous || now >= change.date + lifetime)
+          attention(`Paid plan change awaiting the Stripe price for ${row.id}.`);
+        await save({ ...tracked, stage: "pending" });
+      }
+      return;
+    }
+    if (bill.status !== "open") throw unavailable();
+    if (
+      !active(row) ||
+      !current ||
+      sub.cancel_at ||
+      sub.cancel_at_period_end ||
+      change.stage === "canceling" ||
+      !sub.pending_update ||
+      sub.pending_update.expires_at <= now
+    ) {
+      if (!stripe.voidPlanInvoice) throw unavailable();
+      await stripe.voidPlanInvoice(bill.id);
+      await save(null);
+      return;
+    }
+    await save({
+      ...tracked,
+      stage: "pending",
+      expiresAt: sub.pending_update.expires_at,
+      ...(amountMatches && bill.hosted_invoice_url ? { pay: bill.hosted_invoice_url } : {}),
     });
   }
 }

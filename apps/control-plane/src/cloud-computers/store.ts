@@ -275,12 +275,18 @@ export class CloudComputerStore {
     this.planChanges = new PlanChanges(database, {
       stripe: options.stripe,
       now: this.#now,
-      offers: async (db) =>
-        this.plansSupported &&
-        this.#offerValid &&
-        !(await this.billing.salesStopped("computer", db))
-          ? this.billing.confirmedComputers()
-          : null,
+      offers: async (db, current) => {
+        if (!this.plansSupported) return null;
+        const open =
+          this.#offerValid &&
+          !this.salesClosed &&
+          !(await this.billing.salesStopped("computer", db));
+        return this.billing
+          .confirmedComputers()
+          .filter((p) => open || p.amountMinor < current.amountMinor);
+      },
+      usage: async (id) => options.workspaces?.computerUsage?.(id),
+      tax: options.config.billing.tax,
       lock: lockedComputer,
       apply: (tx, id, plan) => this.#applyPlan(tx, id, plan),
       attention: (message) => this.#billingAttention(message),
@@ -2278,6 +2284,7 @@ export class CloudComputerStore {
           "deletedAt",
           "billingSettledAt",
           "cancelFailedAt",
+          "planChange",
           "stripeSubscriptionId",
         ])
         .where("id", "=", id)
@@ -2305,6 +2312,11 @@ export class CloudComputerStore {
         if (subscription.id !== row.stripeSubscriptionId)
           throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
         if (billingStatus(subscription) !== "canceled") await stripe.cancel(subscription.id);
+        if (row.planChange?.kind === "up" && row.planChange.stage !== "quoted") {
+          await this.planChanges.reconcile(db, subscription.id, false);
+          if ((await read())?.planChange)
+            throw new ControlPlaneError("unavailable", "Waiting for plan settlement");
+        }
         step = "customer";
         await this.billing.deleteIdleCustomer(subscription.customer, db);
       }
@@ -4953,9 +4965,22 @@ export class CloudComputerStore {
       else await change();
       return { id: candidate?.id, stopped, ...status };
     });
+    if (result.id && stopped) await this.#closeUpgrade(result.id);
     if (result.id) await syncComputerAccess(this.#db, result.id);
     if (result.workspace === "unavailable") throw incomplete();
     return result;
+  }
+
+  async #closeUpgrade(id: CloudComputerId) {
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .select(["stripeSubscriptionId", "planChange"])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    if (row?.planChange?.kind === "up" && row.planChange.stage !== "quoted")
+      await this.planChanges
+        .reconcile(this.#db, row.stripeSubscriptionId, false)
+        .catch(() => this.#billingAttention(`Plan invoice settlement pending for ${id}.`));
   }
 
   async mutate(
@@ -5140,6 +5165,8 @@ export class CloudComputerStore {
       return undefined;
     });
     if (action !== "reissue") await syncComputerAccess(this.#db, id);
+    if (action === "delete" || action === "suspend" || action === "operator-suspend")
+      await this.#closeUpgrade(id);
     if (subscription) {
       try {
         const target = await this.#db

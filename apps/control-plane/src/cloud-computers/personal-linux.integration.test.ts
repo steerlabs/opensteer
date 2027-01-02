@@ -39,6 +39,9 @@ import {
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
 integration("a small Home and a personal Linux main computer", () => {
+  const setComputerPlan = vi.fn<NonNullable<WorkspaceProvider["setComputerPlan"]>>(
+    async () => true,
+  );
   const setup = vi.fn<NonNullable<WorkspaceProvider["setupPersonalLinux"]>>(async () => true);
   const capacity = vi.fn(async (limit: number) => limit <= 8);
   const change = vi.fn<WorkspaceProvider["change"]>(async () => {});
@@ -56,6 +59,7 @@ integration("a small Home and a personal Linux main computer", () => {
     workspaces: {
       checkPersonalLinuxCapacity: capacity,
       setupPersonalLinux: setup,
+      setComputerPlan,
       arrivePersonalLinux: arrive,
       change,
       views,
@@ -70,6 +74,7 @@ integration("a small Home and a personal Linux main computer", () => {
     // Nothing here would give a buyer a browser, so the offer names none.
     expect(f.cloud.offer).not.toHaveProperty("browser");
     setup.mockClear();
+    setComputerPlan.mockClear();
     arrive.mockClear();
     arrive.mockImplementation(async () => true);
     change.mockClear();
@@ -216,6 +221,12 @@ integration("a small Home and a personal Linux main computer", () => {
       else expect(await claim()).toBe(true);
       await Promise.all([ready(), health(), ready()]);
       expect(setup).toHaveBeenCalledExactlyOnceWith(expect.anything(), id);
+      expect(setComputerPlan.mock.calls[0]?.[0]).toBe(setup.mock.calls[0]?.[0]);
+      expect(setComputerPlan).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        id,
+        f.config.billing.plans[0]!.includes,
+      );
       expect(await f.cloud.show(id)).toMatchObject({ personalLinux: true, status: "ready" });
       const requestId = randomUUID();
       const receipt = await f.http({
@@ -231,6 +242,26 @@ integration("a small Home and a personal Linux main computer", () => {
       expect(receipt.json()).toEqual({ requestId, subject: account.id, personalLinux: true });
     },
   );
+  it("rolls back personal setup and retries if the plan could not be applied", async () => {
+    const { claim, health, ready, id } = await firstBoot();
+    await claim();
+    setComputerPlan.mockResolvedValueOnce(false);
+    await health();
+    const allocated = async () =>
+      (
+        await f.database
+          .selectFrom("cloudComputers")
+          .select("workspaceAllocated")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).workspaceAllocated;
+    expect(await allocated()).toBe(false);
+    expect(f.billingAttention).toHaveBeenCalledWith(expect.stringContaining(id));
+    await ready();
+    expect(await allocated()).toBe(true);
+    expect(setup).toHaveBeenCalledTimes(2);
+  });
+
   it("retries a capacity refusal without side effects on reads, suspension or a manual first change", async () => {
     const { account, id, health, claim, ready } = await firstBoot();
     expect(await claim()).toBe(true);
@@ -390,6 +421,20 @@ integration("a small Home and a personal Linux main computer", () => {
       };
     }
 
+    it("retries an arrival with its plan in the same transaction", async () => {
+      const { id } = await moving();
+      setComputerPlan.mockResolvedValueOnce(false);
+      await expect(f.cloud.prepareCopies(id)).rejects.toThrow("plan");
+      const row = await f.database
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      expect(row.workspaceAllocated).toBe(false);
+      expect(await f.cloud.prepareCopies(id)).toBe(true);
+      expect(arrive).toHaveBeenCalledTimes(2);
+    });
+
     it("makes the Linux computer and hands each machine its copy, before anything is claimed", async () => {
       const move = await moving();
       expect(await move.ask()).toEqual({ claim: null });
@@ -398,6 +443,12 @@ integration("a small Home and a personal Linux main computer", () => {
 
       expect((await move.copy()).statusCode).toBe(200);
       expect(arrive).toHaveBeenCalledTimes(1);
+      expect(setComputerPlan.mock.calls[0]?.[0]).toBe(arrive.mock.calls[0]?.[0]);
+      expect(setComputerPlan).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        move.id,
+        f.config.billing.plans[0]!.includes,
+      );
       const url = (name: string) =>
         `${stable(move.deploymentId)}/maintenance/v1/transfers/${move.transferId}/copies/${name}`;
       const common = {

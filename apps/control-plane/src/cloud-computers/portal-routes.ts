@@ -317,6 +317,7 @@ export function registerCloudComputerPortal(
       .union([
         z.strictObject({ id: CloudComputerIdSchema, plan: z.string().max(40) }),
         z.strictObject({ id: CloudComputerIdSchema, confirm: z.uuid() }),
+        z.strictObject({ id: CloudComputerIdSchema, cancel: z.uuid() }),
       ])
       .safeParse(parseForm(request.body));
     if (!form.success) throw new ControlPlaneError("bad_request", "Invalid plan change.");
@@ -331,13 +332,19 @@ export function registerCloudComputerPortal(
           title: titles,
         });
       }
-      await cloudComputers.planChanges.confirm(account, id, form.data.confirm);
+      if ("cancel" in form.data)
+        await cloudComputers.planChanges.cancel(account, id, form.data.cancel);
+      else await cloudComputers.planChanges.confirm(account, id, form.data.confirm);
       return reply.redirect(cloudComputerPortalPath, 303);
     } catch (error) {
-      const refusal = refused(error);
-      if (!refusal) throw error;
-      return renderLanding(reply.code(refusal.status), cloudComputers, session, {
-        refusal: refusal.refusal,
+      if (!("plan" in form.data) && (await cloudComputers.planChanges.view(account, id))?.waiting)
+        return reply.redirect(cloudComputerPortalPath, 303);
+      const conflict = error instanceof ControlPlaneError && error.code === "conflict";
+      return renderLanding(reply.code(conflict ? 409 : 503), cloudComputers, session, {
+        refusal: {
+          sentence: conflict ? error.message : "We couldn’t confirm your plan change.",
+          next: "Refresh to check your current plan before trying again.",
+        },
         notice: null,
       });
     }
@@ -502,7 +509,8 @@ export function registerCloudComputerPortal(
     // A plain timed reload follows setup without a script.
     if (
       (state.kind === "computer" &&
-        (state.computer.status === "preparing" ||
+        ((state.plans?.waiting && !state.plans.payable) ||
+          state.computer.status === "preparing" ||
           (state.computer.status === "ready" && state.computer.silent) ||
           state.computer.deletion ||
           (state.computer.status === "ready" &&

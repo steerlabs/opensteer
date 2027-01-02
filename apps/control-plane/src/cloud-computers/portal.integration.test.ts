@@ -84,6 +84,11 @@ integration("Cloud Computer website pages", () => {
   const database = createControlPlaneDatabase({ connectionString: url!, maxConnections: 4 });
   const subscriptions = new Map<string, StripeSubscription>();
   const stripe = {
+    previewPlan: vi.fn<NonNullable<StripeBilling["previewPlan"]>>(async () => ({
+      due: 600,
+      credit: 0,
+    })),
+    changePlan: vi.fn<NonNullable<StripeBilling["changePlan"]>>(async () => {}),
     checkout: vi.fn<StripeBilling["checkout"]>(async (input) => ({
       id: `cs_test_${input.requestId.replaceAll("-", "")}`,
       url: checkoutUrl,
@@ -426,6 +431,71 @@ integration("Cloud Computer website pages", () => {
     subscriptions.set(id, current);
     await pass();
     expect((await page("/account", person)).body).not.toContain("renewal payment failed");
+  });
+
+  it("reviews a change by POST and refreshes after an uncertain reply", async () => {
+    const owner = await signIn();
+    const request = randomUUID();
+    await complete(owner.id, request);
+    const sub = "sub_" + request.replaceAll("-", "");
+    const { id } = await database
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where("accountId", "=", owner.id)
+      .executeTakeFirstOrThrow();
+    const now = Math.floor(Date.now() / 1000);
+    const end = now + 86400;
+    const plans: import("../billing/plans.js").BillingPlan[] = offer.billing.plans;
+    const original = plans[0]!;
+    if (original.product !== "computer") throw new Error("Missing computer plan");
+    plans.push({
+      ...original,
+      id: "smaller",
+      name: "Smaller",
+      priceId: "price_2",
+      amountMinor: 1200,
+    });
+    try {
+      await cloud.checkOffer();
+      await database
+        .updateTable("cloudComputers")
+        .where("id", "=", id)
+        .set({ renewsAt: new Date(end * 1000) })
+        .execute();
+      const remote = subscriptions.get(sub)!;
+      subscriptions.set(sub, {
+        ...remote,
+        collection_method: "charge_automatically",
+        latest_invoice: { id: "in_first", status: "paid", attempt_count: 1 },
+        items: {
+          has_more: false,
+          data: [
+            {
+              ...remote.items.data[0]!,
+              id: "si_1",
+              current_period_start: now - 86400,
+              current_period_end: end,
+            },
+          ],
+        },
+      });
+      const path = "/cloud-computer/plan";
+      const review = await post(path, owner, { id, plan: "smaller" });
+      expect(review.status).toBe(200);
+      expect(review.body).toContain("Next payment");
+      const confirm = /name="confirm" value="([^"]+)"/u.exec(review.body)![1]!;
+      expect((await post(path, await signIn(), { id, confirm })).status).toBe(409);
+      expect(stripe.changePlan).not.toHaveBeenCalled();
+      stripe.changePlan.mockRejectedValueOnce(new Error("lost"));
+      expect((await post(path, owner, { id, confirm })).status).toBe(303);
+      const check = await page("/cloud-computer", owner);
+      expect(check.body).toContain("confirming this change with Stripe");
+      expect(check.body).not.toContain("Nothing was charged");
+      expect(check.headers.get("refresh")).toBeTruthy();
+    } finally {
+      plans.pop();
+      await cloud.checkOffer();
+    }
   });
 
   it("shows no checkout link without both plan methods", async () => {
@@ -958,6 +1028,17 @@ integration("Cloud Computer website pages", () => {
     change.mockClear();
     const path = "/cloud-computer/workspace";
     const twenty = { id, revision: "7", action: "worker-day", usd: "20" };
+    expect((await cloud.show(id)).workspace).not.toHaveProperty("workerDayUsd");
+    for (const action of [{ kind: "growth", big: true }, { kind: "keep-size" }] as const)
+      await expect(
+        cloud.changeWorkspace(id, owner.id, { revision: 7, change: action }),
+      ).rejects.toThrow("plan sets the size");
+    // Computers without a purchased plan keep their daily settings.
+    await database
+      .updateTable("cloudComputers")
+      .where("id", "=", id)
+      .set({ computerPlan: null })
+      .execute();
     expect((await page("/cloud-computer", owner)).body).toContain('value="10" selected');
     expect((await post(path, { cookie: "" }, twenty)).headers.get("location")).toBe(
       "/auth/sign-in?return=%2Fcloud-computer",

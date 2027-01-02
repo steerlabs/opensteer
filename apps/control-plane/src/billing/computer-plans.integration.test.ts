@@ -30,9 +30,11 @@ const second = {
 } satisfies BillingPlan;
 
 integration("computer plans", () => {
-  const setComputerPlan = vi.fn(async () => true);
+  type Provider = import("../cloud-computers/workspace-provider.js").WorkspaceProvider;
+  const setComputerPlan = vi.fn<NonNullable<Provider["setComputerPlan"]>>(async () => true);
+  const allocateWorkspace = vi.fn<Provider["change"]>(async () => {});
   const f = cloudComputerFixture({
-    workspaces: { views: async () => new Map(), change: async () => {}, setComputerPlan },
+    workspaces: { views: async () => new Map(), change: allocateWorkspace, setComputerPlan },
     billing: { tax: false, plans: [first, second] },
   });
 
@@ -115,6 +117,75 @@ integration("computer plans", () => {
     );
     expect(f.checkout.mock.calls.at(-1)?.[0].priceId).toBe(first.priceId);
   });
+
+  it("applies the selected plan on a completed repurchase of an allocated computer", async () => {
+    const { id, account, order } = await buy();
+    await f.database
+      .updateTable("cloudComputers")
+      .where("id", "=", id)
+      .set({ workspaceAllocated: true })
+      .execute();
+    f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+    await pass();
+    const next = f.purchase(account.id);
+    f.subscriptions.set(next.subscription, {
+      ...next.details,
+      items: {
+        has_more: false,
+        data: [{ quantity: 1, price: { id: second.priceId, currency: "usd" } }],
+      },
+    });
+    await f.cloud.checkout(account.id, next.requestId, false, undefined, false, {
+      id: second.id,
+      version: (await f.cloud.choices(account.id)).version,
+    });
+    expect((await f.webhook("checkout.session.completed", next.session)).statusCode).toBe(200);
+    const held = await f.database
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(held).toMatchObject({
+      computerPlan: second,
+      stripePriceId: second.priceId,
+      stripeSubscriptionId: next.subscription,
+    });
+    expect(setComputerPlan).toHaveBeenLastCalledWith(expect.anything(), id, second.includes);
+  });
+
+  it.each([true, false])(
+    "leaves paid orders to the server on operator runs (stop sales %s)",
+    async (stopping) => {
+      const account = await f.createAccount();
+      const order = f.purchase(account.id);
+      await f.cloud.checkout(account.id, order.requestId, false, undefined, false, {
+        id: first.id,
+        version: (await f.cloud.choices()).version,
+      });
+      const { workspaces: _provider, ...options } = f.cloudOptions;
+      const operator = new CloudComputerStore(f.database, { ...options, operator: true });
+      f.stripe.findCheckout.mockResolvedValueOnce({
+        id: order.session.id,
+        status: "open",
+        url: f.checkoutUrl,
+        payment: undefined,
+      });
+      await pass(operator);
+      expect(f.stripe.expireCheckout).not.toHaveBeenCalled();
+      f.stripe.findCheckout.mockResolvedValue({
+        id: order.session.id,
+        status: "complete",
+        url: null,
+        payment: StripePaidCheckoutSchema.parse(order.session),
+      });
+      if (stopping) await operator.setSales(true);
+      else await pass(operator);
+      expect(f.stripe.refundCheckout).not.toHaveBeenCalled();
+      expect(await f.cloud.listForAccount(account.id)).toEqual([]);
+      await pass();
+      expect(await f.cloud.listForAccount(account.id)).toHaveLength(1);
+    },
+  );
 
   it("never sells a computer from the old settings alone", async () => {
     const store = await withPlans([]);
@@ -207,6 +278,7 @@ integration("computer plans", () => {
     await allocate();
     expect((await row()).workspaceAllocated).toBe(true);
     expect(setComputerPlan).toHaveBeenLastCalledWith(expect.anything(), id, first.includes);
+    expect(setComputerPlan.mock.calls.at(-1)?.[0]).toBe(allocateWorkspace.mock.calls.at(-1)?.[0]);
   });
 
   it.each(["setComputerPlan", "computerUsage"] as const)(
@@ -355,7 +427,7 @@ integration("computer plans", () => {
   it("requires a new confirmation if the amount or period changes", async () => {
     const c = await changing();
     const quote = await c.quote();
-    f.stripe.previewPlan.mockResolvedValueOnce(601);
+    f.stripe.previewPlan.mockResolvedValueOnce({ due: 601, credit: 0 });
     await expect(c.confirm(quote.key)).rejects.toThrow("changed");
     c.set({ items: c.price(first.priceId, c.end, c.end + 86400) });
     await expect(c.confirm(quote.key)).rejects.toThrow("changed");

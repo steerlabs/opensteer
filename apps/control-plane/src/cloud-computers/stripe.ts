@@ -224,6 +224,8 @@ const invoiceLines = z.object({
   ),
 });
 const billingInvoice = z.object({
+  total: z.number().int().optional(),
+  starting_balance: z.number().int().optional(),
   amount_due: z.number().int().optional(),
   currency: z.string().optional(),
   lines: invoiceLines.optional(),
@@ -390,6 +392,8 @@ export class CloudComputerStripe {
       z.object({
         currency: z.string(),
         amount_due: z.number().int().nonnegative(),
+        total: z.number().int(),
+        starting_balance: z.number().int(),
         lines: invoiceLines,
       }),
       {
@@ -410,7 +414,10 @@ export class CloudComputerStripe {
       invoice.lines.data.some((line) => !line.parent?.subscription_item_details?.proration)
     )
       throw new ControlPlaneError("conflict", "Could not confirm the amount due today.");
-    return invoice.amount_due;
+    return {
+      due: invoice.amount_due,
+      credit: Math.max(0, Math.min(invoice.total, -invoice.starting_balance)),
+    };
   }
 
   async changePlan(input: {
@@ -565,6 +572,62 @@ export class CloudComputerStripe {
     }
   }
 
+  async planInvoices(subscription: string, since: number, id?: string) {
+    if (id) {
+      const invoice = await this.#request(
+        `invoices/${stripeToken("in").parse(id)}`,
+        billingInvoice,
+      );
+      if (invoice.id !== id)
+        throw new ControlPlaneError("unavailable", "Stripe returned another invoice");
+      return [invoice];
+    }
+    const query = new URLSearchParams({
+      subscription: subscriptionId.parse(subscription),
+      "created[gte]": String(since),
+      limit: "100",
+    });
+    const invoices = await this.#request(
+      `invoices?${query}`,
+      z.object({ data: z.array(billingInvoice), has_more: z.boolean() }),
+    );
+    if (invoices.has_more)
+      throw new ControlPlaneError("unavailable", "Could not identify the plan invoice");
+    return invoices.data;
+  }
+
+  async voidPlanInvoice(id: string) {
+    const result = await this.#request(
+      `invoices/${stripeToken("in").parse(id)}/void`,
+      billingInvoice,
+      {},
+      `computer-plan-void:${id}`,
+    );
+    if (result.id !== id || result.status !== "void")
+      throw new ControlPlaneError("unavailable", "Could not confirm the invoice was voided");
+  }
+
+  async refundPlanInvoice(invoice: NonNullable<StripeSubscription["latest_invoice"]>) {
+    const id = stripeToken("in").parse(invoice.id);
+    const credit = Math.max(0, Math.min(invoice.total ?? 0, -(invoice.starting_balance ?? 0)));
+    if (!credit) return invoice.amount_due === 0 ? true : this.#refundPayments(id);
+    // A card refund alone would leave the customer's balance short.
+    if (invoice.total === undefined || invoice.total - credit !== invoice.amount_due)
+      throw new ControlPlaneError("unavailable", "Could not verify credit on the plan invoice");
+    const note = await this.#request(
+      "credit_notes",
+      z.object({ invoice: z.string(), amount: z.number(), status: z.string() }),
+      {
+        invoice: id,
+        amount: String(invoice.total),
+        credit_amount: String(credit),
+        ...(invoice.amount_due ? { refund_amount: String(invoice.amount_due) } : {}),
+      },
+      `computer-plan-credit:${id}`,
+    );
+    return note.invoice === id && note.amount === invoice.total && note.status === "issued";
+  }
+
   async refundCheckout(checkout: StripePaidCheckout): Promise<boolean> {
     const invoice =
       checkout.invoice ??
@@ -575,6 +638,9 @@ export class CloudComputerStripe {
         )
       ).invoice;
     if (!invoice) throw new ControlPlaneError("unavailable", "Paid Stripe Checkout has no invoice");
+    return this.#refundPayments(invoice);
+  }
+  async #refundPayments(invoice: string): Promise<boolean> {
     const query = new URLSearchParams({ invoice, limit: "100" });
     const payments = await this.#request(`invoice_payments?${query}`, invoicePayments);
     const paid = payments.data.filter((item) => item.status === "paid" && item.amount_paid > 0);
@@ -758,7 +824,12 @@ export class CloudComputerStripe {
 }
 
 export type StripeSubscription = Awaited<ReturnType<CloudComputerStripe["subscription"]>>;
-export type StripeBilling = Partial<Pick<CloudComputerStripe, "previewPlan" | "changePlan">> &
+export type StripeBilling = Partial<
+  Pick<
+    CloudComputerStripe,
+    "previewPlan" | "changePlan" | "planInvoices" | "voidPlanInvoice" | "refundPlanInvoice"
+  >
+> &
   Pick<
     CloudComputerStripe,
     | "checkout"

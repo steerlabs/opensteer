@@ -878,6 +878,14 @@ export function cloudComputerCheckoutBody(input: {
   readonly nonce?: string;
   readonly refusal: CloudComputerRefusal | null;
 }): string {
+  if (input.offers && !input.offers.plans.length)
+    return page({
+      account: input.account,
+      title: cloudWords("cloud.web.checkout.title"),
+      description: cloudWords("cloud.web.checkout.detail"),
+      content: '<p class="lead">There are no computer plans available to buy right now.</p>',
+      end: `<a class="btn" href="${cloudComputerPortalPath}">Back</a>`,
+    });
   const personal = input.plan.personalLinux;
   const clock =
     personal && !input.renew && input.nonce
@@ -906,7 +914,7 @@ export function cloudComputerCheckoutBody(input: {
     content: `${alert(input.refusal)}${input.offers?.plans.length ? "" : price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal, input.plan.browser)}
     <form class="form" id="checkout" method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
       ${input.renew ? "" : '<input type="hidden" name="copyAhead" value="1">'}
-      ${input.offers?.plans.length ? listPlans(input.offers, true) : ""}
+      ${input.offers?.plans.length ? listPlans(input.offers, true, Boolean(input.renew)) : ""}
       ${approval}${clock}
     </form>`,
     end: `<a class="btn btn--ghost" href="${cloudComputerPortalPath}">${escapeHtml(cloudWords("cloud.web.checkout.back"))}</a><button class="btn btn--primary" form="checkout" type="submit">${escapeHtml(cloudWords("cloud.checkout"))}</button>`,

@@ -692,6 +692,8 @@ it("previews the same item and instant and sends only pending-update fields for 
   const input = { subscription: "sub_1", item: "si_1", price: "price_2", date: timestamp };
   const preview = (proration: boolean) =>
     Response.json({
+      total: 700,
+      starting_balance: -100,
       currency: "usd",
       amount_due: 600,
       lines: {
@@ -713,7 +715,9 @@ it("previews the same item and instant and sends only pending-update fields for 
       Response.json({ id: input.item, subscription: input.subscription }),
     );
   try {
-    await expect(stripe.previewPlan({ ...input, currency: "usd" })).resolves.toBe(600);
+    await expect(
+      stripe.previewPlan({ ...input, currency: "usd", automaticTax: true }),
+    ).resolves.toEqual({ due: 600, credit: 100 });
     await expect(stripe.previewPlan({ ...input, currency: "usd" })).rejects.toThrow("amount");
     await stripe.changePlan({ ...input, key: "up" });
     await stripe.changePlan({ ...input, key: "down", price: "price_1", date: null });
@@ -729,6 +733,7 @@ it("previews the same item and instant and sends only pending-update fields for 
       version: "2026-11-18.endive",
       fields: {
         subscription: "sub_1",
+        "automatic_tax[enabled]": "true",
         "subscription_details[items][0][id]": "si_1",
         "subscription_details[items][0][price]": "price_2",
         "subscription_details[items][0][quantity]": "1",
@@ -753,6 +758,81 @@ it("previews the same item and instant and sends only pending-update fields for 
       quantity: "1",
       proration_behavior: "none",
     });
+  } finally {
+    provider.mockRestore();
+  }
+});
+
+it("reads an expanded pending subscription and voids only its update invoice", async () => {
+  const stripe = new CloudComputerStripe({
+    key,
+    returnUrl: new URL("https://account.example.test"),
+  });
+  const start = timestamp;
+  const end = start + 86400;
+  const bill = {
+    id: "in_update",
+    object: "invoice",
+    status: "open",
+    attempt_count: 1,
+    billing_reason: "subscription_update",
+    amount_due: 600,
+    currency: "usd",
+    hosted_invoice_url: "https://invoice.example.test/pay",
+    parent: { type: "subscription_details", subscription_details: { subscription: "sub_1" } },
+    lines: {
+      has_more: false,
+      data: ["price_1", "price_2"].map((price) => ({
+        pricing: { type: "price_details", price_details: { price, product: "prod_1" } },
+        period: { start, end },
+        parent: {
+          type: "subscription_item_details",
+          subscription_item_details: { subscription_item: "si_1", proration: true },
+        },
+      })),
+    },
+  };
+  const provider = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        id: "sub_1",
+        object: "subscription",
+        status: "active",
+        customer: "cus_1",
+        metadata: {},
+        collection_method: "charge_automatically",
+        automatic_tax: { enabled: true },
+        pending_update: {
+          expires_at: end - 3600,
+          subscription_items: [{ id: "si_1", price: "price_2", quantity: 1 }],
+        },
+        items: {
+          has_more: false,
+          data: [
+            {
+              id: "si_1",
+              quantity: 1,
+              price: { id: "price_1", currency: "usd" },
+              current_period_start: start - 86400,
+              current_period_end: end,
+            },
+          ],
+        },
+        latest_invoice: bill,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ ...bill, status: "void" }));
+  try {
+    const pending = await stripe.subscription("sub_1");
+    expect(pending.pending_update).toMatchObject({
+      expires_at: end - 3600,
+      subscription_items: [{ id: "si_1" }],
+    });
+    expect(pending.latest_invoice?.lines?.data[1]?.pricing?.price_details?.price).toBe("price_2");
+    await stripe.voidPlanInvoice(pending.latest_invoice!.id!);
+    expect(String(provider.mock.calls[1]?.[0])).toContain("invoices/in_update/void");
+    expect(provider.mock.calls[1]?.[1]?.method).toBe("POST");
   } finally {
     provider.mockRestore();
   }

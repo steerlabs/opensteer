@@ -155,7 +155,13 @@ export function cloudComputerFixture(
   });
   const stripe = {
     checkout,
-    previewPlan: vi.fn<NonNullable<StripeBilling["previewPlan"]>>(async () => 600),
+    previewPlan: vi.fn<NonNullable<StripeBilling["previewPlan"]>>(async () => ({
+      due: 600,
+      credit: 0,
+    })),
+    planInvoices: vi.fn<NonNullable<StripeBilling["planInvoices"]>>(async () => []),
+    voidPlanInvoice: vi.fn<NonNullable<StripeBilling["voidPlanInvoice"]>>(async () => {}),
+    refundPlanInvoice: vi.fn<NonNullable<StripeBilling["refundPlanInvoice"]>>(async () => true),
     changePlan: vi.fn<NonNullable<StripeBilling["changePlan"]>>(async () => {}),
     portal: vi.fn<StripeBilling["portal"]>(async () => ({ url: portalUrl })),
     subscription: vi.fn(async (id: string) => subscriptions.get(id)!),
@@ -525,6 +531,9 @@ export function cloudComputerFixture(
     checkout.mockClear();
     stripe.previewPlan.mockReset();
     stripe.changePlan.mockReset();
+    stripe.planInvoices.mockReset();
+    stripe.voidPlanInvoice.mockReset();
+    stripe.refundPlanInvoice.mockReset();
     eraseKey.mockReset().mockImplementation(vault.destroy);
     purge.mockReset().mockResolvedValue(true);
     stripe.subscription.mockClear();
