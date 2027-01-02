@@ -248,7 +248,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const browserStopBy = has("BROWSER_STOP_BY")
     ? read("BROWSER_STOP_BY", BrowserStopBySchema)
     : undefined;
-  // Until checkout offers a choice it uses the first computer on sale. Keep the old
+  // The public single-price response defaults to the first plan on sale. Keep the old
   // settings for installations that only list browser plans, and for a rolling upgrade.
   const computers = billing.plans.filter((one) => one.product === "computer");
   const computer = computers.find((one) => one.onSale) ?? computers[0];
@@ -295,8 +295,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       (computer.priceId !== stripePriceId ||
         computer.name !== plan.name ||
         computer.amountMinor !== plan.amountMinor ||
-        computer.interval !== interval ||
-        (!computer.onSale && sales !== "closed" && has("STRIPE_PRICE_ID"))))
+        computer.interval !== interval))
   )
     throw new Error(
       `${prefix}PLANS_JSON contradicts ${prefix}STRIPE_PRICE_ID, PLAN_NAME, CURRENCY, PRICE_MINOR or PRICE_INTERVAL`,
@@ -362,7 +361,7 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     ),
     stripePriceId,
     plan,
-    sales: browserOnly || (computer && !computer.onSale) ? ("closed" as const) : sales,
+    sales: browserOnly ? ("closed" as const) : sales,
     // Defaults for a new gift. Existing computers keep their own browser setting.
     ...(preview
       ? {

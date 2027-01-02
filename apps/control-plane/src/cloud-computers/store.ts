@@ -105,6 +105,7 @@ import {
   type Transaction,
   type Updateable,
 } from "kysely";
+import { computerOffers, offerVersion, publicPrice } from "../billing/computer-offers.js";
 import type { ComputerOffer } from "../billing/plans.js";
 import { Billing } from "../billing/billing.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
@@ -323,12 +324,52 @@ export class CloudComputerStore {
     return Boolean(provider?.setComputerPlan && provider.computerUsage);
   }
 
+  get #computers() {
+    return this.#options.config.billing.plans.filter((plan) => plan.product === "computer");
+  }
+
+  async #purchaseOf(accountId: ControlPlaneAccountId) {
+    return this.#db
+      .selectFrom("cloudComputers")
+      .select(["stripePriceId", "computerPlan", "personalLinux", "billingStatus", "id"])
+      .where("accountId", "=", accountId)
+      .where("browserOnly", "=", false)
+      .where("tombstonedAt", "is", null)
+      .executeTakeFirst();
+  }
+
+  async planFor(accountId: ControlPlaneAccountId) {
+    const row = await this.#purchaseOf(accountId);
+    const plan = row?.computerPlan ?? this.#computers.find((p) => p.priceId === row?.stripePriceId);
+    return plan
+      ? { ...publicPrice(plan), ...(row?.personalLinux ? { personalLinux: true as const } : {}) }
+      : this.plan;
+  }
+
+  async choices(accountId?: ControlPlaneAccountId) {
+    const { tax } = this.#options.config.billing;
+    if (!this.plansSupported || !this.#offerValid) return computerOffers([], tax);
+    const plans = this.billing.confirmedComputers();
+    if (accountId && this.#computers.length) {
+      const row = await this.#purchaseOf(accountId);
+      const old = this.#computers.find((p) => !p.onSale && p.priceId === row?.stripePriceId);
+      if (old && row?.billingStatus === "canceled") plans.unshift(row.computerPlan ?? old);
+    }
+    return computerOffers(plans, tax);
+  }
+
   get #sellable() {
     if (!this.plansSupported || !this.#offerValid || !this.#newPlacements) return null;
     // A paid computer runs its own browser where it can, or gets a hosted one.
     const browser =
       this.#options.workspaces?.browserController !== undefined || this.#offerOwnBrowser;
-    return { ...this.plan, ...(browser ? { browser: true as const } : {}) };
+    const first = this.billing.confirmedComputers()[0];
+    if (this.#computers.length && !first) return null;
+    return {
+      ...this.plan,
+      ...(first ? publicPrice(first) : {}),
+      ...(browser ? { browser: true as const } : {}),
+    };
   }
 
   /** The plan a checkout would sell to anybody now: null while Stripe hasn't confirmed it, and
@@ -593,11 +634,19 @@ export class CloudComputerStore {
 
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
-    if (this.salesClosed) return;
+    let planError: unknown;
+    await this.billing.checkPlans().catch((error: unknown) => {
+      planError = error;
+    });
+    if (this.salesClosed) {
+      if (planError) throw planError;
+      return;
+    }
     try {
       // Snapshot-backed Homes never issue a repository encryption key.
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
-      await this.#options.stripe.validateOffer(this.#options.config.stripePriceId, this.plan);
+      if (!this.#computers.length)
+        await this.#options.stripe.validateOffer(this.#options.config.stripePriceId, this.plan);
       await this.#options.stripe.validatePortal(this.#options.config.stripePortalConfigurationId);
       const { config } = this.#options;
       // Its machine needs the room for it, and the release it would be given has to know it.
@@ -611,6 +660,7 @@ export class CloudComputerStore {
       this.#offerValid = false;
       throw error;
     }
+    if (planError) throw planError;
   }
 
   async checkoutStatus(accountId: ControlPlaneAccountId, requestId: string) {
@@ -638,18 +688,29 @@ export class CloudComputerStore {
     personalLinux = false,
     timeZone?: string,
     copyAhead = false,
+    choice?: { id: string; version: string },
   ) {
     if (await this.browserOnly.isStopped(accountId))
       throw new ControlPlaneError("forbidden", "This Account is stopped");
     if (!this.plansSupported || !this.#offerValid) throw salesNotOpen();
-    const bought = this.#options.config.billing.plans.find(
-      (plan): plan is ComputerOffer =>
-        plan.product === "computer" &&
-        plan.onSale &&
-        plan.priceId === this.#options.config.stripePriceId,
-    );
-    if (this.#options.config.billing.plans.some((plan) => plan.product === "computer") && !bought)
-      throw salesNotOpen();
+    const offers = await this.choices(accountId);
+    const bought = offers.plans.find((p) => p.id === choice?.id);
+    const changed = () =>
+      new ControlPlaneError(
+        "conflict",
+        "The plans changed. Review the current price and choose again.",
+      );
+    if (this.#computers.length || choice) {
+      if (!bought || choice?.version !== offers.version) throw changed();
+      if (!this.billing.confirmedComputers().includes(bought))
+        await this.#options.stripe.validateOffer(bought.priceId, bought);
+    }
+    const priceId = bought?.priceId ?? this.#options.config.stripePriceId;
+    const sameOffer = (order: { stripePriceId: string; computerPlan: ComputerOffer | null }) =>
+      order.stripePriceId === priceId &&
+      (bought
+        ? !!order.computerPlan && offerVersion(order.computerPlan) === offerVersion(bought)
+        : !order.computerPlan);
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
       .selectFrom("cloudComputerCheckouts")
@@ -675,6 +736,7 @@ export class CloudComputerStore {
         .selectAll()
         .where("accountId", "=", accountId);
       const replay = await attempts.where("requestId", "=", requestId).executeTakeFirst();
+      if (replay && !sameOffer(replay)) throw changed();
       if (replay?.status === "expired")
         throw new ControlPlaneError("conflict", "This checkout expired", {
           reason: "cloud-computer-checkout-expired",
@@ -685,6 +747,15 @@ export class CloudComputerStore {
         .where("accountId", "=", accountId)
         .where("tombstonedAt", "is", null)
         .executeTakeFirst();
+      if (
+        bought &&
+        !this.billing.confirmedComputers().includes(bought) &&
+        (existing?.stripePriceId !== priceId ||
+          existing.billingStatus !== "canceled" ||
+          !this.#computers.some((p) => !p.onSale && p.priceId === priceId))
+      )
+        throw changed();
+      if (existing?.computerPlan && !bought) throw changed();
       // The owner of a Cloud Computer can always pay for it again.
       if (!existing && !(await this.invitations.allows(accountId, tx))) throw salesNotOpen();
       // Record the product the buyer accepted, including on a payment that
@@ -729,7 +800,7 @@ export class CloudComputerStore {
           open.expiresAt > now &&
           +now < +open.createdAt + reservationMs &&
           open.personalLinux === purchaseMode &&
-          open.stripePriceId === this.#options.config.stripePriceId &&
+          sameOffer(open) &&
           open.targetComputerId === (existing?.id ?? null)
         )
           return { url: open.url };
@@ -778,7 +849,7 @@ export class CloudComputerStore {
           .values({
             accountId,
             requestId,
-            stripePriceId: this.#options.config.stripePriceId,
+            stripePriceId: priceId,
             computerPlan: bought ? JSON.stringify(bought) : null,
             currency: this.plan.currency,
             status: "open",
@@ -826,7 +897,7 @@ export class CloudComputerStore {
           .executeTakeFirst();
       }
       return {
-        priceId: replay?.stripePriceId ?? this.#options.config.stripePriceId,
+        priceId,
         expiresAt,
         returnUrl: replay ? replay.returnUrl : (this.#options.returnUrl?.toString() ?? null),
       };
@@ -1695,7 +1766,15 @@ export class CloudComputerStore {
       return;
     }
     const now = this.#now();
-    const matches = matchesPrice(subscription, row.stripePriceId, row.billingCurrency);
+    const matches =
+      matchesPrice(subscription, row.stripePriceId, row.billingCurrency) ||
+      this.#computers.some((plan) => matchesPrice(subscription, plan.priceId, plan.currency));
+    if (!matches && (billing === "active" || billing === "past_due")) {
+      this.#billingAttention(
+        "Unexpected Stripe subscription price. Keeping the current computer plan.",
+      );
+      return;
+    }
     // The access checks (including Home leases and browser grants) all use billingStatus.
     // Keep that entitlement active only for a renewal of the same, already active subscription.
     // A first checkout that was never current must not acquire access on the next pass.
@@ -1709,9 +1788,7 @@ export class CloudComputerStore {
     const status =
       billingGraceUntil && billingGraceUntil > now && row.billingStatus === "active"
         ? "active"
-        : billing === "active" && !matches
-          ? "inactive"
-          : billing;
+        : billing;
     const renewsAt = billingGraceUntil ? null : subscriptionRenewal(subscription, status);
     const nextState = desiredState(row, status);
     if (nextState !== "active" && row.adoptDeploymentId) {
@@ -1763,7 +1840,7 @@ export class CloudComputerStore {
     };
     // Each replica sells by what it confirmed itself, so each asks, whoever does the pass.
     await run(() => this.checkOffer());
-    await run(() => this.billing.checkPlans());
+
     return this.#db.connection().execute(async (db) => {
       const acquired = await sql<{ locked: boolean }>`select pg_try_advisory_lock(
         hashtextextended('cloud-computer-billing-reconcile',0)) as locked`.execute(db);

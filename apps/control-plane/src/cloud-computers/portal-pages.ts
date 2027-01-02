@@ -1,3 +1,5 @@
+import { listPlans } from "../billing/computer-plan-page.js";
+import type { ComputerOffers } from "../billing/computer-offers.js";
 import {
   cloudComputerPriceLine,
   linuxIdleBlockerDetail,
@@ -202,12 +204,15 @@ export function cloudComputerLandingBody(input: {
   /** The account signed in; null on the signed-out page. */
   readonly account: CloudComputerPageAccount | null;
   readonly state: CloudComputerLanding;
+  readonly offers?: ComputerOffers;
   readonly refusal: CloudComputerRefusal | null;
   readonly notice: string | null;
   /** What a given one costs and until when, while they are given away. */
   readonly preview?: CloudComputerPreview | null;
 }): string {
   const { account, state } = input;
+  const prices =
+    state.plan && input.offers?.plans.length ? listPlans(input.offers, false) : price(state.plan);
   const personal =
     state.kind === "computer" ? state.computer.personalLinux : state.plan?.personalLinux;
   const description = personal ? cloudWords("cloud.personal.lead") : undefined;
@@ -216,14 +221,14 @@ export function cloudComputerLandingBody(input: {
     return page({
       account: null,
       ...lead,
-      content: `${whatItIs(personal, state.plan?.browser)}${price(state.plan)}${changes(personal, state.plan?.browser)}`,
+      content: `${whatItIs(personal, state.plan?.browser)}${prices}${changes(personal, state.plan?.browser)}`,
       end: `<a class="btn btn--primary" href="${escapeHtml(state.signInHref)}">${escapeHtml(cloudWords("cloud.web.signIn"))}</a>`,
     });
   if (state.kind === "offer")
     return page({
       account,
       ...lead,
-      content: `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords(state.given ? "cloud.deleted.given" : "cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs(personal, state.plan?.browser)}${price(state.plan)}${changes(personal, state.plan?.browser)}`,
+      content: `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords(state.given ? "cloud.deleted.given" : "cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs(personal, state.plan?.browser)}${prices}${changes(personal, state.plan?.browser)}`,
       ...(state.plan
         ? {
             end: `<a class="btn btn--primary" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.checkout"))}</a>`,
@@ -863,6 +868,7 @@ export function cloudComputerPaymentBody(account: CloudComputerPageAccount): str
 export function cloudComputerCheckoutBody(input: {
   readonly account: CloudComputerPageAccount;
   readonly plan: Plan;
+  readonly offers?: ComputerOffers;
   readonly requestId: string;
   readonly renew?: string;
   /** Opensteer moved off the computer this restarts, and moves back to it. */
@@ -895,9 +901,10 @@ export function cloudComputerCheckoutBody(input: {
     account: input.account,
     title: cloudWords(input.renew ? "cloud.plan.restart" : "cloud.web.checkout.title"),
     description: cloudWords("cloud.web.checkout.detail"),
-    content: `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal, input.plan.browser)}
+    content: `${alert(input.refusal)}${input.offers?.plans.length ? "" : price(input.plan)}${input.renew ? note(cloudWords(input.returns ? "cloud.plan.restartReturns" : "cloud.plan.restartDetail")) : changes(personal, input.plan.browser)}
     <form class="form" id="checkout" method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
       ${input.renew ? "" : '<input type="hidden" name="copyAhead" value="1">'}
+      ${input.offers?.plans.length ? listPlans(input.offers, true) : ""}
       ${approval}${clock}
     </form>`,
     end: `<a class="btn btn--ghost" href="${cloudComputerPortalPath}">${escapeHtml(cloudWords("cloud.web.checkout.back"))}</a><button class="btn btn--primary" form="checkout" type="submit">${escapeHtml(cloudWords("cloud.checkout"))}</button>`,

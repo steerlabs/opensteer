@@ -566,7 +566,7 @@ export function registerCloudComputerRoutes(
     const { accountId } = await read(request);
     return CloudComputerListResponseSchema.parse({
       computers: await store.listForAccount(accountId),
-      plan: store.plan,
+      plan: await store.planFor(accountId),
       offer: await store.offerFor(accountId),
     });
   });

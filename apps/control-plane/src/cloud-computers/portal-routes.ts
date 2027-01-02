@@ -52,6 +52,8 @@ export const cloudComputerPreparingRefreshSeconds = 5;
 const titles = cloudWords("cloud.web.title");
 const CheckoutFormSchema = z.strictObject({
   requestId: z.uuid(),
+  plan: z.string().max(40).optional(),
+  version: z.string().length(64).optional(),
   copyAhead: z.literal("1").optional(),
   personalLinux: z.literal("1").optional(),
   // An older browser can know a zone this server doesn't. It can still check out.
@@ -284,6 +286,9 @@ export function registerCloudComputerPortal(
         Boolean(personalLinux),
         form.data.timeZone,
         !current && form.data.copyAhead === "1",
+        form.data.plan && form.data.version
+          ? { id: form.data.plan, version: form.data.version }
+          : undefined,
       );
       return reply.redirect(url, 303);
     } catch (error) {
@@ -442,7 +447,7 @@ export function registerCloudComputerPortal(
       state = current
         ? {
             kind: "computer",
-            plan: store.plan,
+            plan: await store.planFor(account),
             computer: current,
             openAction: await open(account, current),
           }
@@ -470,6 +475,7 @@ export function registerCloudComputerPortal(
       body: cloudComputerLandingBody({
         account: session ? pageAccount(session) : null,
         state,
+        ...(state.kind !== "computer" && state.plan ? { offers: await store.choices() } : {}),
         preview: state.kind === "computer" ? await store.previewOf(state.computer.id) : null,
         ...input,
         refusal: typeof input.refusal === "function" ? input.refusal(state) : input.refusal,
@@ -528,7 +534,7 @@ export function registerCloudComputerPortal(
     current: ReturnType<typeof currentComputer>,
     refusal: CloudComputerRefusal | null,
   ) {
-    const { personalLinux: _mode, ...price } = store.plan;
+    const { personalLinux: _mode, ...price } = await store.planFor(accountOf(session));
     const plan = current
       ? { ...price, ...(current.personalLinux ? { personalLinux: true as const } : {}) }
       : await store.offerFor(accountOf(session));
@@ -539,6 +545,7 @@ export function registerCloudComputerPortal(
       body: cloudComputerCheckoutBody({
         account: pageAccount(session),
         plan,
+        offers: await store.choices(accountOf(session)),
         ...(current ? { renew: current.id } : {}),
         ...(current?.left ? { returns: true } : {}),
         ...(nonce ? { nonce } : {}),

@@ -55,6 +55,12 @@ export class Billing {
     if (failure) throw failure;
   }
 
+  confirmedComputers() {
+    return this.#plans
+      .filter((plan) => plan.product === "computer")
+      .filter((plan) => plan.onSale && this.#confirmed.has(plan.priceId));
+  }
+
   /** What somebody new can buy now, in the order of the settings. */
   async offers(product: BillingProduct): Promise<readonly BillingPlan[]> {
     if (await this.salesStopped(product)) return [];

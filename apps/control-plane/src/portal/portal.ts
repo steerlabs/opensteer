@@ -635,7 +635,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       dependencies.cloudComputers?.browserOnly.has(accountId) ?? false,
     ]);
     const computer = computers?.find((candidate) => candidate.status !== "deleted");
-    const plan = dependencies.cloudComputers?.plan;
+    const plan = computer ? await dependencies.cloudComputers?.planFor(accountId) : undefined;
     return sendBrowserPage(reply, {
       body: accountBody({
         account: signedIn(session),
