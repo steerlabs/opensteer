@@ -203,6 +203,8 @@ describe("Account workspace extension", () => {
       { ...provider, register: "yes" },
       { ...provider, verifyPermit: null },
       { ...provider, machine: {} },
+      { ...provider, computerUsage: 1 },
+      { ...provider, setComputerPlan: false },
       { ...provider, arrivePersonalLinux: "yes" },
     ]) {
       const deps = workspaceDependencies(config, "1", async () => ({
@@ -221,10 +223,12 @@ describe("Account workspace extension", () => {
       browserSourceOwner: true,
       change: true,
       checkPersonalLinuxCapacity: true,
+      computerUsage: true,
       machine: true,
       secondBrowserController: true,
       publicBrowserController: true,
       setAccountStopped: true,
+      setComputerPlan: true,
       setupPersonalLinux: true,
       sshWake: true,
       verifyPermit: true,

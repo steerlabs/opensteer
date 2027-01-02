@@ -312,6 +312,12 @@ const auth = createControlPlaneAuth(database, {
   googleClientSecret: "test-secret",
 });
 const cloud = new CloudComputerStore(database, {
+  workspaces: {
+    views: async () => new Map(),
+    change: async () => {},
+    computerUsage: async () => undefined,
+    setComputerPlan: async () => true,
+  },
   backupKeyVault: testBackupVault(),
   purgeBackupStep: async () => true,
   onBillingAttention: () => undefined,
