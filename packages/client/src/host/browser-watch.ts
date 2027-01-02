@@ -362,6 +362,11 @@ export class BrowserWatchStore {
     if (this.#suspended || this.#keeping) this.#closeHandoffs();
     this.reconcile(this.#allowed, this.#authorized);
   }
+  watching() {
+    return [...this.#targets.values()].some(
+      (target) => this.#mayOpen(target) && this.#isAllowed(target),
+    );
+  }
   #needsSocket(target: Watch): boolean {
     return target.holds > target.socketlessHolds;
   }

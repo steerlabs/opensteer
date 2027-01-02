@@ -47,6 +47,8 @@ export interface ConnectionPresentation {
   readonly signedOut?: boolean;
 }
 export interface ClientConnectionState extends ConnectionPresentation {
+  readonly homeWake?: "quiet" | "waiting" | "delayed" | null;
+  readonly sendingInBackground?: boolean;
   readonly phase: ConnectionPhase;
   readonly network: ClientNetworkState;
   readonly visibility: ClientVisibility;
@@ -63,6 +65,8 @@ export interface ClientConnection {
   getSnapshot(): ClientConnectionState;
   subscribe(listener: () => void): () => void;
   retry(): void;
+  activity?(): void;
+  pendingSends?(pending: boolean): void;
 }
 export interface ClientSession {
   readonly connection: ClientConnection;
@@ -96,6 +100,8 @@ export interface ConnectionLease {
   lastProgressAt?(): number;
   /** The last thing heard was a reply being written (`RealtimeLiveness.writingIdleMs`). */
   writing?(): boolean;
+  /** Something on this Home is at work, which keeps it awake whether this app is connected or not. */
+  live?(): boolean;
   reconnectOnForeground?(): boolean;
   probe(signal: AbortSignal): Promise<void>;
   close(): void;
@@ -104,6 +110,7 @@ export interface ConnectionDriver {
   connect(attempt: ConnectionAttempt): Promise<ConnectionLease>;
 }
 export interface ConnectionController extends ClientConnection {
+  readonly parksWhenIdle?: boolean;
   start(): void;
   wake(): void;
   stop(): void;
@@ -115,6 +122,12 @@ export interface ConnectionController extends ClientConnection {
 }
 export interface ConnectionControllerOptions {
   readonly driver: ConnectionDriver;
+  readonly bookmark?: (() => void) | undefined;
+  readonly homeWake?: (() => Promise<unknown>) | undefined;
+  /** Native apps learn eligibility from the ordinary directory read, even after admission. */
+  readonly watchHomeSleep?:
+    ((listen: (sleeps: boolean | undefined) => void) => () => void) | undefined;
+  readonly backgroundSend?: (active: boolean) => void;
   readonly lifecycle?: ClientLifecycle;
   readonly random?: () => number;
   readonly presentation?: ConnectionPresentation;
@@ -205,6 +218,17 @@ class SessionConnectionController implements ConnectionController {
         ? { signedOut: options.presentation.signedOut }
         : {}),
     };
+    if (options.watchHomeSleep) this.#disposers.push(options.watchHomeSleep(this.#directorySleep));
+    if ((options.homeWake || options.bookmark) && options.lifecycle) {
+      const life = options.lifecycle;
+      if (life.onInput) this.#disposers.push(life.onInput(this.activity));
+      if (life.onFocusChange)
+        this.#disposers.push(
+          life.onFocusChange(() => {
+            if (life.getSnapshot().focused) this.activity();
+          }),
+        );
+    }
     if (options.lifecycle)
       this.#disposers.push(
         options.lifecycle.onBackground(() => this.#background()),
@@ -213,6 +237,11 @@ class SessionConnectionController implements ConnectionController {
           const previousOs = this.#osNetwork;
           this.#osNetwork = network;
           const epoch = this.#state.epoch;
+          if (network === "offline") this.#stopWake();
+          if (this.#parked) {
+            this.#publish({ network });
+            return;
+          }
           if (network === "offline") {
             if (this.#lease && !this.#suspended()) {
               // Keep a live foreground socket until an urgent probe confirms it is actually broken:
@@ -270,6 +299,150 @@ class SessionConnectionController implements ConnectionController {
       this.#listeners.delete(listener);
     };
   };
+  get parksWhenIdle() {
+    return !!(this.#options.homeWake || this.#options.bookmark);
+  }
+  #parked = false;
+  /** The Account says this Home may sleep. Until then everything stays as on any other Home. */
+  #sleeps: boolean | undefined;
+  /** Started behind other windows: it connects, but nobody is there to wake a Home for. */
+  #unseen = false;
+  #pending = false;
+  #parkTimer?: ReturnType<typeof setTimeout>;
+  #pollTimer?: ReturnType<typeof setTimeout>;
+  #checking = false;
+  #generation = 0;
+  #stopWake() {
+    this.#generation++;
+    this.#checking = false;
+    clearTimeout(this.#pollTimer);
+    if (this.#state.homeWake) this.#publish({ homeWake: null });
+  }
+  #directorySleep = (sleeps: boolean | undefined) => {
+    if (this.#disposed || this.#sleeps === sleeps) return;
+    const parked = this.#parked;
+    this.#stopWake();
+    this.#sleeps = sleeps;
+    this.#presence();
+    if (!this.#desired || this.#state.phase === "blocked") return;
+    if ((parked && !this.#parked) || (this.#state.sendingInBackground && !this.#controller))
+      this.#restart(false);
+    else if (sleeps) this.#askWake();
+  };
+  #learn = (result: unknown) => {
+    if (this.#options.watchHomeSleep) return;
+    if (this.#parked || !result || typeof result !== "object" || !("sleeps" in result)) return;
+    const sleeps = result.sleeps === true;
+    if (sleeps === this.#sleeps) return;
+    this.#sleeps = sleeps;
+    this.#presence();
+    // Backgrounding before this reply cancelled admission. The outbox still needs a line.
+    if (this.#state.sendingInBackground && !this.#controller && this.#state.phase !== "blocked")
+      this.#restart(false);
+  };
+  // Connection attempts own admission. Account can only change the words.
+  #askWake() {
+    const ask = this.#options.homeWake;
+    if (
+      !ask ||
+      (this.#options.watchHomeSleep && !this.#sleeps) ||
+      this.#checking ||
+      this.#unseen ||
+      this.#osNetwork === "offline" ||
+      this.#lease ||
+      this.#suspended() ||
+      !this.#desired ||
+      this.#state.phase === "blocked"
+    )
+      return;
+    this.#checking = true;
+    const generation = this.#generation;
+    const start = Date.now();
+    const poll = async () => {
+      let result: unknown;
+      try {
+        result = await ask();
+      } catch {
+        /* Account can be down while the Home is up. */
+      }
+      this.#learn(result);
+      if (generation !== this.#generation) return;
+      const waiting =
+        result && typeof result === "object" && "waiting" in result && result.waiting === true;
+      const delayed =
+        waiting &&
+        typeof result === "object" &&
+        result &&
+        "delayed" in result &&
+        result.delayed === true;
+      this.#publish({
+        homeWake: waiting
+          ? delayed
+            ? "delayed"
+            : Date.now() - start >= 2500
+              ? "waiting"
+              : "quiet"
+          : null,
+      });
+      if (generation === this.#generation)
+        this.#pollTimer = setTimeout(() => void poll(), waiting ? 1500 : 15000);
+    };
+    void poll();
+  }
+  #park() {
+    clearTimeout(this.#parkTimer);
+    this.#parked = true;
+    this.#stopWake();
+    if (this.#state.phase === "blocked") return;
+    this.#recovery++;
+    this.#cancel();
+    this.#clearHold();
+    this.#publish({ phase: "idle", trying: false, showInterruption: false, issue: null });
+  }
+  #presence() {
+    clearTimeout(this.#parkTimer);
+    if (!this.#desired) return;
+    const background = this.#state.visibility === "background";
+    const sending =
+      !!this.#options.homeWake && this.#sleeps !== false && background && this.#pending;
+    if (sending !== !!this.#state.sendingInBackground) {
+      this.#options.backgroundSend?.(sending);
+      this.#publish({ sendingInBackground: sending });
+    }
+    if (this.#options.bookmark) {
+      if (this.#parked && !background) this.#options.bookmark();
+      else if (!this.#parked && !this.#pending) this.#parkLater(900000);
+      return;
+    }
+    if (!this.#sleeps) {
+      this.#parked = false;
+      return;
+    }
+    if (!this.#pending && background) {
+      this.#park();
+      return;
+    }
+    this.#parked = false;
+    if (!this.#pending) this.#parkLater(300000);
+  }
+  #parkLater(ms: number) {
+    this.#parkTimer = setTimeout(() => {
+      if (this.#checking || this.#state.homeWake || this.#lease?.live?.()) this.#parkLater(60000);
+      else this.#park();
+    }, ms);
+  }
+  activity = () => {
+    const waiting = this.#parked || (this.#unseen && !this.#lease);
+    this.#unseen = false;
+    this.#presence();
+    if (waiting && !this.#parked && this.#desired && this.#state.phase !== "blocked")
+      this.#restart(false);
+  };
+  pendingSends = (pending: boolean) => {
+    if (this.#pending === pending) return;
+    this.#pending = pending;
+    this.activity();
+  };
   setPresentation = (presentation: ConnectionPresentation): void => {
     const issue =
       this.#state.issue?.code === "connection"
@@ -287,6 +460,11 @@ class SessionConnectionController implements ConnectionController {
   start = (): void => {
     if (this.#disposed || this.#desired) return;
     this.#desired = true;
+    this.#unseen =
+      this.parksWhenIdle &&
+      !this.#pending &&
+      this.#options.lifecycle?.getSnapshot().focused === false;
+    this.#presence();
     this.#restart(false);
   };
   wake = (): void => {
@@ -299,6 +477,7 @@ class SessionConnectionController implements ConnectionController {
   retry = (): void => {
     if (this.#disposed) return;
     this.#desired = true;
+    this.#presence();
     this.#attempt = 0;
     this.#restart(true);
   };
@@ -306,6 +485,12 @@ class SessionConnectionController implements ConnectionController {
     this.#clearLeaving();
     this.#recovery++;
     this.#desired = false;
+    clearTimeout(this.#parkTimer);
+    this.#stopWake();
+    if (this.#state.sendingInBackground) {
+      this.#options.backgroundSend?.(false);
+      this.#publish({ sendingInBackground: false });
+    }
     this.#attempt = 0;
     this.#unreadable = 0;
     this.#retryNotBefore = 0;
@@ -355,7 +540,12 @@ class SessionConnectionController implements ConnectionController {
       : this.#options.keepAliveInBackground === true;
   }
   #suspended(): boolean {
-    return this.#state.visibility === "background" && !this.#keepsAlive();
+    return (
+      this.#parked ||
+      (this.#state.visibility === "background" &&
+        !this.#state.sendingInBackground &&
+        !this.#keepsAlive())
+    );
   }
   #cancel(clearScope = false, unreadable = false): void {
     if (this.#lease) {
@@ -396,6 +586,7 @@ class SessionConnectionController implements ConnectionController {
     lease?.close();
   }
   #restart(explicit: boolean): void {
+    if (this.#parked) return;
     if (!explicit && this.#unreadable > 0 && performance.now() < this.#retryNotBefore) {
       if (!this.#retry && !this.#suspended())
         this.#retry = setTimeout(() => {
@@ -439,10 +630,14 @@ class SessionConnectionController implements ConnectionController {
       this.#recovery++;
       this.#lease = lease;
       this.#connectedAt = connectionTimer();
+      this.#stopWake();
+      if (this.#unseen && !this.#options.watchHomeSleep)
+        void this.#options.homeWake?.().then(this.#learn, () => undefined);
       this.#clearHold();
       this.#clearLeaving();
       this.#publish({
         phase: "ready",
+        ...(this.#state.homeWake ? { homeWake: null } : {}),
         trying: false,
         issue: null,
         showInterruption: false,
@@ -494,6 +689,8 @@ class SessionConnectionController implements ConnectionController {
     } catch (error) {
       if (current()) this.#failed(classifyClientFailure(error), explicit);
       return;
+    } finally {
+      this.#askWake();
     }
     void operation.then(admit, (error) => {
       if (current()) this.#failed(classifyClientFailure(error), explicit && !this.#lease);
@@ -566,6 +763,7 @@ class SessionConnectionController implements ConnectionController {
     this.#cancel(accessLost, failure.reason === "unreadable-frame");
     if (!this.#desired || this.#state.epoch !== epoch) return;
     if (!failure.retryable && failure.kind !== "cancelled") {
+      this.#stopWake();
       this.#clearHold();
       const issue = clientIssueFromFailure(failure, { operation: "action", label: "connect" });
       this.#publish({
@@ -632,7 +830,12 @@ class SessionConnectionController implements ConnectionController {
       visibility: "background",
       showInterruption: this.#state.phase === "blocked" && this.#state.showInterruption,
     });
+    if (this.#sleeps || (this.#options.homeWake && this.#sleeps !== false && this.#pending)) {
+      this.#presence();
+      return;
+    }
     if (!this.#keepsAlive()) {
+      if (!this.#pending) this.#stopWake();
       this.#recovery++;
       if (this.#retry) clearTimeout(this.#retry);
       this.#retry = null;
@@ -657,6 +860,7 @@ class SessionConnectionController implements ConnectionController {
     this.#recovery++;
     if (performance.now() >= this.#retryNotBefore || this.#unreadable === 0) this.#attempt = 0;
     this.#publish({ visibility: "foreground" });
+    this.#presence();
     if (!this.#desired || this.#state.phase === "blocked") return;
     if (this.#lease && !this.#lease.reconnectOnForeground?.() && !expired) {
       this.#checkLease(false, true);

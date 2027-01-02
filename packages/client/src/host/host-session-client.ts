@@ -29,6 +29,7 @@ import {
   type ClientConnectionState,
   type ConnectionAttempt,
   type ConnectionController,
+  type ConnectionControllerOptions,
   type ConnectionLease,
   type ConnectionPresentation,
   onReached,
@@ -279,6 +280,9 @@ export type HostCapabilityReader = (options?: {
 }) => Promise<readonly HostCapability[]>;
 
 export interface HttpHostClientOptions {
+  readonly bookmark?: (() => void) | undefined;
+  readonly watchHomeSleep?: ConnectionControllerOptions["watchHomeSleep"];
+  readonly homeWake?: (() => Promise<unknown>) | undefined;
   readonly presentation?: ConnectionPresentation;
   readonly connectionController?: ConnectionController;
   readonly clientScope?: () => ClientScope | null;
@@ -375,7 +379,8 @@ export class HttpHostClient {
     this.#computerViewRemovedListeners.add(listener);
     return () => this.#computerViewRemovedListeners.delete(listener);
   };
-  #computerViews: { clear(): void; setConnected(connected: boolean): void } = {
+  #computerViews: { watching(): boolean; clear(): void; setConnected(connected: boolean): void } = {
+    watching: () => false,
     clear: () => undefined,
     setConnected: () => undefined,
   };
@@ -1256,6 +1261,9 @@ export class HttpHostClient {
     this.connection =
       options.connectionController ??
       createConnectionController({
+        bookmark: options.bookmark,
+        watchHomeSleep: options.watchHomeSleep,
+        homeWake: options.homeWake,
         driver: { connect: (attempt) => this.openConnection(attempt) },
         ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
         ...(options.presentation ? { presentation: options.presentation } : {}),
@@ -5911,6 +5919,11 @@ export class HttpHostClient {
       lastProgressAt: () => this.#lastRealtimeFrameAt,
       // Only a Home that sends parts may be asked sooner: silence from another can be a large message.
       writing: () => this.#writing && this.#sendsParts,
+      live: () =>
+        this.#computerViews.watching() ||
+        this.#targetedControl.watching() ||
+        this.#targetedWatch.watching() ||
+        [...this.#stream.shell.getSnapshot().tasks.values()].some(hasActiveTaskWork),
       reconnectOnForeground: () =>
         this.#backgroundShellGeneration !== this.#stream.shell.getSnapshot().generation,
       probe: async (signal) => {

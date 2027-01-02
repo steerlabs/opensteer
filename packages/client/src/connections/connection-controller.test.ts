@@ -1382,3 +1382,289 @@ it("clears explicit asleep on ready without turning web's omitted asleep into fa
   web.dispose();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+describe("Home presence", () => {
+  it("parks a bookmark after fifteen quiet minutes and returns through the portal", async () => {
+    vi.useFakeTimers();
+    const back = vi.fn(),
+      life = lifecycle(),
+      close = vi.fn();
+    const c = createConnectionController({
+      driver: { connect: async () => ({ ...lease(), close }) },
+      lifecycle: life.port,
+      bookmark: back,
+    });
+    c.start();
+    await vi.advanceTimersByTimeAsync(899999);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(close).toHaveBeenCalledOnce();
+    c.activity?.();
+    expect(back).toHaveBeenCalledOnce();
+    c.dispose();
+  });
+  it("keeps waiting through twelve minutes of refused wakes and admits without a click", async () => {
+    vi.useFakeTimers();
+    const start = Date.now(),
+      admit = Promise.withResolvers<ConnectionLease>();
+    const c = createConnectionController({
+      driver: { connect: () => admit.promise },
+      lifecycle: lifecycle().port,
+      homeWake: async () => ({
+        sleeps: true,
+        waiting: true,
+        delayed: Date.now() - start >= 600000,
+      }),
+    });
+    c.start();
+    await vi.advanceTimersByTimeAsync(720001);
+    expect(c.getSnapshot().homeWake).toBe("delayed");
+    admit.resolve(lease());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.getSnapshot().phase).toBe("ready");
+    c.dispose();
+  });
+  it("connects beside the Account, parks a quiet window and ignores automatic retries", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle(),
+      close = vi.fn(),
+      homeWake = vi.fn(async () => ({ waiting: false, sleeps: true }));
+    const connect = vi.fn(async () => ({ ...lease(), close }));
+    const c = createConnectionController({ driver: { connect }, lifecycle: life.port, homeWake });
+    c.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.getSnapshot().phase).toBe("ready");
+    expect(homeWake).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(300001);
+    expect(close).toHaveBeenCalledOnce();
+    life.network("online");
+    c.wake();
+    expect(c.getSnapshot().phase).toBe("idle");
+    expect(connect).toHaveBeenCalledOnce();
+    c.activity?.();
+    expect(connect).toHaveBeenCalledTimes(2);
+    c.dispose();
+  });
+  it("resumes a queued send when backgrounding beat the first wake reply", async () => {
+    const life = lifecycle();
+    const connect = vi.fn(() => new Promise<ConnectionLease>(() => {}));
+    const c = createConnectionController({
+      driver: { connect },
+      lifecycle: life.port,
+      homeWake: async () => ({ waiting: true, sleeps: true }),
+    });
+    c.start();
+    c.pendingSends?.(true);
+    life.background();
+    expect(c.getSnapshot().sendingInBackground).toBe(true);
+    await Promise.resolve();
+    expect(c.getSnapshot().sendingInBackground).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(1);
+    c.dispose();
+  });
+  it("never parks an unknown Home when the Account does not answer", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle(),
+      close = vi.fn();
+    const connect = vi.fn(async () => ({ ...lease(), close }));
+    const homeWake = vi.fn(() => new Promise<never>(() => {}));
+    const c = createConnectionController({ driver: { connect }, lifecycle: life.port, homeWake });
+    c.start();
+    await vi.advanceTimersByTimeAsync(899999);
+    expect(close).not.toHaveBeenCalled();
+    c.activity?.();
+    await vi.advanceTimersByTimeAsync(900001);
+    expect(close).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledOnce();
+    c.dispose();
+  });
+  it("never parks where the Home does not sleep", async () => {
+    vi.useFakeTimers();
+    for (const answer of [async () => ({ waiting: false, sleeps: false })]) {
+      const life = lifecycle(),
+        close = vi.fn();
+      const c = createConnectionController({
+        driver: { connect: async () => ({ ...lease(), close }) },
+        lifecycle: life.port,
+        homeWake: answer,
+      });
+      c.start();
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(c.getSnapshot().phase).toBe("ready");
+      life.background();
+      expect(close).not.toHaveBeenCalled();
+      c.dispose();
+    }
+  });
+  it("keeps the picture alive while an agent works and parks when it has finished", async () => {
+    vi.useFakeTimers();
+    let live = true;
+    const c = createConnectionController({
+      driver: { connect: async () => ({ ...lease(), live: () => live }) },
+      lifecycle: lifecycle().port,
+      homeWake: async () => ({ waiting: false, sleeps: true }),
+    });
+    c.start();
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(c.getSnapshot().phase).toBe("ready");
+    live = false;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(c.getSnapshot().phase).toBe("idle");
+    c.dispose();
+  });
+  it("only a confirmed wait can hide an interruption, never offline", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const c = createConnectionController({
+      driver: { connect: () => new Promise(() => {}) },
+      lifecycle: life.port,
+      homeWake: async () => ({ waiting: true, delayed: true }),
+    });
+    c.start();
+    await vi.advanceTimersByTimeAsync(3010);
+    expect(c.getSnapshot().homeWake).toBe("delayed");
+    life.network("offline");
+    expect(c.getSnapshot().homeWake).toBeFalsy();
+    c.dispose();
+  });
+  it("keeps a pending send across background and releases on acknowledgement", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle(),
+      close = vi.fn(),
+      backgroundSend = vi.fn();
+    const c = createConnectionController({
+      driver: { connect: async () => ({ ...lease(), close }) },
+      lifecycle: life.port,
+      homeWake: async () => ({ waiting: false, sleeps: true }),
+      backgroundSend,
+    });
+    c.start();
+    await vi.advanceTimersByTimeAsync(1);
+    c.pendingSends?.(true);
+    life.background();
+    expect(backgroundSend).toHaveBeenCalledWith(true);
+    expect(c.getSnapshot().sendingInBackground).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    c.pendingSends?.(false);
+    expect(backgroundSend).toHaveBeenLastCalledWith(false);
+    expect(close).toHaveBeenCalledOnce();
+    life.foreground();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(c.getSnapshot().phase).toBe("ready");
+    c.dispose();
+  });
+});
+
+it("starts normal admission first and drops a late wake answer after admission", async () => {
+  vi.useFakeTimers();
+  const order: string[] = [];
+  let finish!: (result: unknown) => void;
+  const c = createConnectionController({
+    driver: {
+      connect: async () => {
+        order.push("host");
+        return lease();
+      },
+    },
+    homeWake: () => {
+      order.push("account");
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  c.start();
+  expect(order).toEqual(["host", "account"]);
+  await vi.advanceTimersByTimeAsync(1);
+  finish({ waiting: true });
+  await vi.advanceTimersByTimeAsync(3001);
+  expect(c.getSnapshot().phase).toBe("ready");
+  expect(c.getSnapshot().homeWake).toBeFalsy();
+  c.dispose();
+});
+it("an unfocused restored window connects as ever but wakes nothing until somebody looks", async () => {
+  const life = lifecycle(),
+    ask = vi.fn(async () => ({ waiting: false })),
+    connect = vi.fn(() => new Promise<ConnectionLease>(() => {}));
+  const c = createConnectionController({
+    driver: { connect },
+    lifecycle: {
+      ...life.port,
+      getSnapshot: () => ({ ...life.port.getSnapshot(), focused: false }),
+    },
+    homeWake: ask,
+  });
+  c.start();
+  life.network("offline");
+  life.network("online");
+  expect(ask).not.toHaveBeenCalled();
+  expect(connect).toHaveBeenCalled();
+  c.activity?.();
+  expect(ask).toHaveBeenCalledOnce();
+  c.dispose();
+});
+
+it("parks a saved native connection when its directory finally enables sleep", async () => {
+  vi.useFakeTimers();
+  let answer: (value: boolean | undefined) => void = () => {};
+  const unsubscribe = vi.fn(),
+    close = vi.fn(),
+    homeWake = vi.fn(async () => undefined);
+  const c = createConnectionController({
+    driver: { connect: async () => ({ ...lease(), close }) },
+    homeWake,
+    watchHomeSleep: (listen) => {
+      answer = listen;
+      return unsubscribe;
+    },
+  });
+  c.start();
+  await vi.advanceTimersByTimeAsync(910000);
+  expect(close).not.toHaveBeenCalled();
+  answer(false);
+  await vi.advanceTimersByTimeAsync(910000);
+  expect(close).not.toHaveBeenCalled();
+  answer(true);
+  await vi.advanceTimersByTimeAsync(180000);
+  answer(true);
+  await vi.advanceTimersByTimeAsync(120001);
+  expect(close).toHaveBeenCalledOnce();
+  expect(homeWake).not.toHaveBeenCalled();
+  answer(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(c.getSnapshot().phase).toBe("ready");
+  c.dispose();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it("keeps a pocketed send alive before discovery and wakes immediately on a positive answer", async () => {
+  vi.useFakeTimers();
+  const life = lifecycle(),
+    backgroundSend = vi.fn();
+  const homeWake = vi.fn(async () => ({ sleeps: true, waiting: true }));
+  let answer: (value: boolean | undefined) => void = () => {};
+  const c = createConnectionController({
+    lifecycle: life.port,
+    backgroundSend,
+    homeWake,
+    driver: { connect: () => new Promise<ConnectionLease>(() => {}) },
+    watchHomeSleep: (listen) => {
+      answer = listen;
+      return () => {};
+    },
+  });
+  c.start();
+  await vi.advanceTimersByTimeAsync(100);
+  c.pendingSends?.(true);
+  life.background();
+  expect(backgroundSend).toHaveBeenCalledWith(true);
+  expect(homeWake).not.toHaveBeenCalled();
+  answer(true);
+  expect(homeWake).toHaveBeenCalledOnce();
+  answer(false);
+  await vi.advanceTimersByTimeAsync(16000);
+  expect(homeWake).toHaveBeenCalledOnce();
+  expect(c.getSnapshot().homeWake).toBeFalsy();
+  expect(backgroundSend).toHaveBeenLastCalledWith(false);
+  c.dispose();
+});

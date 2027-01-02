@@ -1,5 +1,6 @@
 import { presentClientIssue } from "../feedback/client-issue.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ComputerViewRetainers } from "./computer-view-retention.js";
 import { BrowserEditingStore } from "./browser-editing.js";
 import { BrowserWatchStore, browserInputRefusalShownMs } from "./browser-watch.js";
 import type { WebSocketClient } from "./host-session-client.js";
@@ -1438,5 +1439,33 @@ it("sends every key of a burst in order, holds nothing back after a refusal, and
     editing.dispose();
     watch.dispose();
     vi.useRealTimers();
+  }
+});
+
+it("holds Home only for a visible live view", () => {
+  const store = new BrowserWatchStore(
+    () => new TargetSocket(),
+    "control",
+    undefined,
+    () => 0,
+  );
+  const release = store.retain(sessionId, surfaceId);
+  try {
+    expect(store.watching()).toBe(true);
+    store.presence("keep");
+    expect(store.watching()).toBe(false);
+  } finally {
+    release();
+  }
+  store.presence("open");
+  expect(store.watching()).toBe(false);
+  const views = new ComputerViewRetainers(vi.fn(), () => true);
+  const view = views.retain("screen", 1);
+  try {
+    expect(views.watching()).toBe(true);
+    view.setVisible(false);
+    expect(views.watching()).toBe(false);
+  } finally {
+    view.release();
   }
 });

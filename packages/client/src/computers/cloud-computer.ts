@@ -99,6 +99,7 @@ export interface CloudComputerDetail {
   /** Where it runs and when it renews: each only when known. */
   readonly region: string | null;
   readonly renews: string | null;
+  readonly renewalNotice?: string;
   /** When its billing lapsed: the day it is deleted, with all on it, unless billing recovers. */
   readonly lapse: string | null;
   /** Off because Opensteer moved to another computer: kept until that day, in case it returns. */
@@ -229,6 +230,15 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
     deploymentId: view.deploymentId ?? null,
     ...(view.status === "waiting-for-opensteer" ? { transferFrom: view.adoptsDeploymentId } : {}),
     region: view.region?.label ?? null,
+    ...(view.renewalFailed
+      ? {
+          renewalNotice: view.billingGraceUntil
+            ? `Renewal failed. Payment due by ${new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(view.billingGraceUntil))} at ${view.billingGraceUntil.slice(11, 16)} UTC.`
+            : view.canResubscribe
+              ? "Renewal failed. Your computer is paused and charges have stopped."
+              : "Renewal failed. Check your subscription.",
+        }
+      : {}),
     renews: view.renewsAt ? cloudWords("cloud.renews", { date: day(view.renewsAt, locale) }) : null,
     lapse: cloudComputerLapseSentence(view, deadline),
     ...(view.left ? { left: true } : {}),
@@ -295,14 +305,16 @@ export function cloudComputerScreen(input: {
  */
 export function cloudComputerWebsite(
   portalOrigin: string,
-  page: "checkout" | "billing" | "home",
+  page: "checkout" | "billing" | "home" | "account",
 ): string {
   const path =
-    page === "checkout"
-      ? "/cloud-computer/checkout"
-      : page === "billing"
-        ? "/cloud-computer/billing"
-        : "/cloud-computer";
+    page === "account"
+      ? "/account"
+      : page === "checkout"
+        ? "/cloud-computer/checkout"
+        : page === "billing"
+          ? "/cloud-computer/billing"
+          : "/cloud-computer";
   return new URL(path, portalOrigin).toString();
 }
 

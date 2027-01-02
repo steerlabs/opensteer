@@ -4,7 +4,7 @@ import type { KeptService, WorkspaceRunning } from "../host/client.js";
 /** What Restart now ends, one line each. The last one stands where there can be more than we see. */
 export function restartEnds(
   { tasks, services }: WorkspaceRunning,
-  { idleBlocker, idleProgram, activeWorkers }: LinuxWorkspace,
+  { idleBlocker, idleProgram, activeWorkers, plan }: LinuxWorkspace,
 ): readonly string[] {
   const listed = (tasks ?? []).slice(0, 12).map(({ title, working, programs }) => {
     const left = programs.slice(0, 4).join("; ");
@@ -24,7 +24,13 @@ export function restartEnds(
     ...listed,
     ...(others > 0 ? [`${others} more tasks`] : []),
     ...(services ?? []).map(serviceLine),
-    ...(activeWorkers ? ["What runs on extra computers now"] : []),
+    ...(activeWorkers
+      ? [
+          plan
+            ? "Open programs in running sandboxes (sleeping sandboxes stay asleep, and saved files stay)"
+            : "What runs on extra computers now",
+        ]
+      : []),
     ...(idleBlocker === "ssh" ? ["An open terminal"] : []),
     ...(idleBlocker === "container" ? ["A container"] : []),
     // An engine of ours that waits for its task's next message is nothing a person left running.

@@ -68,6 +68,33 @@ function storage() {
 }
 afterEach(() => vi.useRealTimers());
 describe("app lifetime message delivery", () => {
+  it("holds the send from the first write through the background acknowledgement", async () => {
+    vi.useFakeTimers();
+    const session = controlledClientSession();
+    session.change({ phase: "recovering" });
+    const pendingSends = vi.fn(),
+      dispatch = vi.fn(async () => ({ messageId: "ack", threadId: "thr_acknowledged" }));
+    Object.assign(session.connection, { pendingSends });
+    const outbox = createMessageOutbox({
+      session,
+      storage: storage().port,
+      drafts: { restore: async () => "restored" },
+      dispatch,
+    });
+    const put = outbox.enqueue(command("send-from-phone"));
+    expect(pendingSends).toHaveBeenLastCalledWith(true);
+    await put;
+    session.change({
+      phase: "ready",
+      visibility: "background",
+      sendingInBackground: true,
+      readyRevision: 2,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(pendingSends).toHaveBeenLastCalledWith(false);
+    outbox.dispose();
+  });
   it("queues FIFO offline and blocks the thread behind a rejected head until Edit succeeds", async () => {
     vi.useFakeTimers();
     const session = controlledClientSession();

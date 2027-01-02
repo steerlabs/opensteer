@@ -53,6 +53,7 @@ export interface ClientLifecycle {
   onBackground(listener: () => void): () => void;
   onForeground(listener: () => void): () => void;
   /** `focused` may have changed. */
+  onInput?(listener: () => void): () => void;
   onFocusChange?(listener: () => void): () => void;
   /**
    * The app is still in the foreground and may end with no background first, as under the iOS app

@@ -37,12 +37,15 @@ export type AccountDirectoryRefreshTrigger =
   | "host-moved"
   /** Network connectivity returned while the directory or active connection was not ready. */
   | "network-online"
+  /** Offline startup ended. A failed read from the old network is already stale. */
+  | "network-restored"
   /** The selected computer is unroutable or repeatedly unreachable, so its route may have changed. */
   | "route-recovery";
 
 const recoveryTriggers = new Set<AccountDirectoryRefreshTrigger>([
   "host-moved",
   "network-online",
+  "network-restored",
   "route-recovery",
 ]);
 
@@ -154,11 +157,17 @@ export class AccountDirectoryRefreshService<T = unknown> {
     if (refresh === null) return this.#report(trigger, "unavailable");
     const running = this.#inFlight;
     if (running !== null) {
-      await running.catch(() => undefined);
-      return this.#report(trigger, "coalesced");
+      try {
+        await running;
+        return this.#report(trigger, "coalesced");
+      } catch {
+        // A startup read can fail after the phone already regained its connection.
+        if (trigger !== "network-restored") return this.#report(trigger, "coalesced");
+      }
     }
     const lastAttemptFinishedAt = this.#lastAttemptFinishedAt;
     if (
+      !(trigger === "network-restored" && this.#lastAttemptFailed) &&
       lastAttemptFinishedAt !== null &&
       lastAttemptFinishedAt.elapsedMs() < this.#cooldownFor(trigger)
     ) {

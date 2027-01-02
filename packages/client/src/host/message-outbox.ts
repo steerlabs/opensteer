@@ -479,6 +479,7 @@ class SessionMessageOutbox implements MessageOutbox {
   };
   #publish(patch: Partial<MessageOutboxSnapshot>): void {
     this.#state = { ...this.#state, ...patch };
+    if (patch.messages) this.#presence();
     this.#listeners.forEach((fn) => fn());
   }
   #current(scope: ClientScope, generation: number): boolean {
@@ -495,7 +496,7 @@ class SessionMessageOutbox implements MessageOutbox {
       !this.#state.loading &&
       this.#state.issue?.code !== "storage-unavailable" &&
       state.phase === "ready" &&
-      state.visibility === "foreground" &&
+      (state.visibility === "foreground" || !!state.sendingInBackground) &&
       state.network !== "offline" &&
       state.scope !== null &&
       clientScopeKey(state.scope) === clientScopeKey(this.#scope)
@@ -653,7 +654,25 @@ class SessionMessageOutbox implements MessageOutbox {
     this.#publish({ ...patch, messages });
   }
 
+  #putting = 0;
+  #presence() {
+    if (!this.#disposed)
+      this.#options.session.connection.pendingSends?.(
+        this.#putting > 0 ||
+          this.#state.messages.some((row) => row.phase === "waiting" || row.phase === "sending"),
+      );
+  }
   enqueue: MessageOutbox["enqueue"] = async (command, options) => {
+    this.#putting++;
+    this.#presence();
+    try {
+      return await this.#enqueue(command, options);
+    } finally {
+      this.#putting--;
+      this.#presence();
+    }
+  };
+  #enqueue: MessageOutbox["enqueue"] = async (command, options) => {
     const scope = this.#scope;
     const generation = this.#generation;
     if (options?.expectedLogin) assertMessageLogin(options.expectedLogin, scope);
@@ -1158,6 +1177,7 @@ class SessionMessageOutbox implements MessageOutbox {
   }
   dispose = (): void => {
     this.#disposed = true;
+    this.#options.session.connection.pendingSends?.(false);
     this.#generation++;
     this.#unsubscribe();
     this.#storageRelease?.();
