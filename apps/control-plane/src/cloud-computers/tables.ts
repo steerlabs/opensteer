@@ -79,6 +79,8 @@ export interface CloudComputerTable {
   billingRecoveredAt: Generated<Date | null>;
   /** A confirmed request survives a lost Stripe response. */
   billingCancelRequested: Generated<boolean>;
+  /** Committed before ending an overdue renewal at Stripe. */
+  billingEnding: Generated<boolean>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
   leftAt: NullableTimestamp;
   /** When an operator took a given one back: its person can't turn it on again, only `give` can. */

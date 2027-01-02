@@ -1290,6 +1290,7 @@ export class CloudComputerStore {
             billingGraceInvoice: null,
             billingPaidUntil: null,
             billingCancelRequested: false,
+            billingEnding: false,
             billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
             renewsAt: subscriptionRenewal(subscription, billing),
             // Buying again asks to turn this computer on. An automatic retry never does.
@@ -1726,6 +1727,7 @@ export class CloudComputerStore {
             billingGraceUntil: null,
             billingGraceInvoice: null,
             billingCancelRequested: false,
+            billingEnding: false,
           })
           .execute();
       }
@@ -1748,6 +1750,7 @@ export class CloudComputerStore {
           billingGraceUntil: null,
           billingGraceInvoice: null,
           billingCancelRequested: false,
+          billingEnding: false,
           renewsAt: null,
           deletedAt: now,
           timeZone: null,
@@ -1768,19 +1771,13 @@ export class CloudComputerStore {
       (subscription.status === "paused" &&
         (pause === "first_payment_failure" || pause === "final_payment_failure"));
     const samePlan = matches && !subscription.pause_collection;
-    // A void can itself make a subscription active. After a lost answer finish the
-    // cancellation instead of treating that change as a successful payment.
-    const stillUnpaid =
-      row.billingGraceUntil &&
-      billing === "active" &&
-      subscription.latest_invoice?.status !== "paid";
     const eligible =
       row.billingStatus === "active" ||
       row.billingStatus === "past_due" ||
       row.billingStatus === "unpaid" ||
       row.billingGraceUntil;
     const deadline =
-      (failed || stillUnpaid) && eligible && !row.billingPaidUntil
+      failed && eligible && !row.billingPaidUntil
         ? (row.billingGraceUntil ?? (await this.billing.graceUntil(tx, "computer", now)))
         : null;
     const invoiceId =
@@ -1790,21 +1787,24 @@ export class CloudComputerStore {
     let status: BillingStatus = samePlan || billing === "canceled" ? billing : "inactive";
     let billingPaidUntil = row.billingPaidUntil;
     let billingGraceUntil = deadline;
-    // Even with zero grace, commit the invoice and deadline before the first write
-    // to Stripe. The caller runs the second pass immediately after commit.
-    const due = deadline && deadline <= now && !row.billingGraceUntil;
+    // A void can restore active status. Commit our intent first so a lost
+    // response can be retried without mistaking a Dashboard void for ours.
+    const ending = row.billingCancelRequested || row.billingEnding;
+    const due =
+      !ending &&
+      Boolean(
+        (deadline && deadline <= now) ||
+        (row.billingGraceUntil && !deadline && billing === "canceled"),
+      );
     if (billingPaidUntil) {
       status = billingPaidUntil > now ? (samePlan ? "active" : "inactive") : "canceled";
-    } else if (
-      row.billingCancelRequested ||
-      (deadline && deadline <= now && !due) ||
-      (row.billingGraceUntil && !deadline && billing === "canceled")
-    ) {
+    } else if (ending) {
       const result = await this.#finishRenewal(row, subscription, invoiceId, now);
       status = result.status === "active" && !samePlan ? "inactive" : result.status;
       billingPaidUntil = result.paidUntil;
       billingGraceUntil = null;
-    } else if (deadline) {
+    } else if (deadline || due) {
+      billingGraceUntil ??= row.billingGraceUntil;
       status = samePlan ? "active" : "inactive";
     }
     const billingRecoveredAt =
@@ -1837,7 +1837,8 @@ export class CloudComputerStore {
           ? now
           : (row.billingLapsedAt ?? now);
     if (
-      !row.billingCancelRequested &&
+      !ending &&
+      !due &&
       billingRecoveredAt?.getTime() === row.billingRecoveredAt?.getTime() &&
       billingLastGraceUntil?.getTime() === row.billingLastGraceUntil?.getTime() &&
       billingPaidUntil?.getTime() === row.billingPaidUntil?.getTime() &&
@@ -1859,6 +1860,7 @@ export class CloudComputerStore {
         billingGraceInvoice,
         billingPaidUntil,
         billingCancelRequested: false,
+        billingEnding: due,
         billingLapsedAt,
         renewsAt,
         ...transition(row, nextState, now, this.#stableMs),
