@@ -317,8 +317,13 @@ export class CloudComputerStore {
     return this.#now;
   }
 
+  get plansSupported() {
+    const provider = this.#options.workspaces;
+    return Boolean(provider?.setComputerPlan && provider.computerUsage);
+  }
+
   get #sellable() {
-    if (!this.#offerValid || !this.#newPlacements) return null;
+    if (!this.plansSupported || !this.#offerValid || !this.#newPlacements) return null;
     // A paid computer runs its own browser where it can, or gets a hosted one.
     const browser =
       this.#options.workspaces?.browserController !== undefined || this.#offerOwnBrowser;
@@ -635,7 +640,7 @@ export class CloudComputerStore {
   ) {
     if (await this.browserOnly.isStopped(accountId))
       throw new ControlPlaneError("forbidden", "This Account is stopped");
-    if (!this.#offerValid) throw salesNotOpen();
+    if (!this.plansSupported || !this.#offerValid) throw salesNotOpen();
     const canPlace = await this.#canPlacePersonalComputer().catch(() => false);
     const previous = await this.#db
       .selectFrom("cloudComputerCheckouts")
@@ -887,6 +892,7 @@ export class CloudComputerStore {
             .executeTakeFirst()
         : undefined;
       const close =
+        !this.plansSupported ||
         !owner ||
         +this.#now() >= +row.createdAt + reservationMs ||
         Boolean(deleting) ||
@@ -910,6 +916,7 @@ export class CloudComputerStore {
       const left = row.expiresAt.getTime() - this.#now().getTime();
       if (
         !session &&
+        this.plansSupported &&
         !row.stripeSessionId &&
         !row.paidAt &&
         left >= checkoutCreationWindowMs &&
@@ -1118,6 +1125,7 @@ export class CloudComputerStore {
       };
       if (
         !owner ||
+        !this.plansSupported ||
         attempt.status === "expired" ||
         owner.cloudStopped ||
         (await this.browserOnly.isStopped(accountId, tx))
@@ -5826,7 +5834,7 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
 function view(
   row: Computer,
   exitAssigned: boolean,
-  options: Pick<StoreOptions, "config">,
+  options: Pick<StoreOptions, "config" | "workspaces">,
   now: Date,
   heard: HomeHeard | null,
   deleteAt: Date | null,
@@ -5858,6 +5866,8 @@ function view(
     ...(row.noHostedBrowser && !row.ownBrowser ? { noBrowser: true as const } : {}),
     ...(given && row.everReady ? { ranBefore: true as const } : {}),
     ...(!given &&
+    options.workspaces?.setComputerPlan &&
+    options.workspaces.computerUsage &&
     row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&
     !row.tombstonedAt &&

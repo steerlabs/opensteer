@@ -42,3 +42,19 @@ it.each([
 it("wants to be told about tax", () => {
   expect(BillingOfferSchema.safeParse({ plans: [plan] }).success).toBe(false);
 });
+
+it.each([
+  { diskGb: 49 },
+  { diskGb: 2049 },
+  { diskGb: 60.5 },
+  { aloneSeconds: -1 },
+  { aloneSeconds: 2_678_401 },
+  { sandboxCpuSeconds: -1 },
+  { sandboxCpuSeconds: 1_000_000_001 },
+  { sandboxCpuSeconds: undefined },
+  { aloneSeconds: undefined },
+  { memoryGiB: undefined },
+  { diskGb: undefined },
+])("refuses an incomplete or invalid allowance %j", (values) => {
+  expect(offer({ ...plan, includes: { ...plan.includes, ...values } }).success).toBe(false);
+});

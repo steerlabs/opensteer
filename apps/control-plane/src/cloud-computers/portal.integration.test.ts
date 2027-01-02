@@ -148,6 +148,8 @@ integration("Cloud Computer website pages", () => {
       verifyPermit: async () => false,
       wake: async () => {},
       setupPersonalLinux,
+      setComputerPlan: async () => true,
+      computerUsage: async () => undefined,
       secondBrowserController: async () => {
         throw new Error("No browser opens here");
       },

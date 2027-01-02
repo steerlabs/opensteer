@@ -133,6 +133,8 @@ export function cloudComputerFixture(
     maxConnections?: number;
     browserWaitingLimit?: number;
     sales?: "invited" | "closed";
+    withoutProvider?: boolean;
+    billing?: CloudComputerConfig["billing"];
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
     browserApps?: readonly import("./browser-app.js").BrowserApp[];
   } = {},
@@ -211,7 +213,17 @@ export function cloudComputerFixture(
     onBillingAttention: billingAttention,
     config,
     accountOrigin: publicOrigin,
-    ...(workspaces ? { workspaces } : {}),
+    ...(options.withoutProvider
+      ? {}
+      : {
+          workspaces: {
+            views: async () => new Map(),
+            change: async () => {},
+            setComputerPlan: async () => true,
+            computerUsage: async () => undefined,
+            ...workspaces,
+          },
+        }),
     portalOrigin,
     cipher,
     stripe,

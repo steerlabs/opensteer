@@ -8,6 +8,7 @@ import {
   managedWorkspaceStatusPath,
   workspacePowerHeader,
   workspaceStartsAnewHeader,
+  CloudComputerIdSchema,
   type CloudComputerId,
   type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
@@ -20,9 +21,10 @@ const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A".repeat(43);
 const authorize = { revision: 0, change: { kind: "authorize", publicKey } };
 
 integration("Account without a workspace provider", () => {
-  const f = cloudComputerFixture();
+  const f = cloudComputerFixture({ withoutProvider: true });
   it("leaves the wake and owner workspace routes unregistered", async () => {
-    const { id } = await f.buy();
+    const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-000000000001");
+    expect(f.cloud.offer).toBeNull();
     for (const url of [
       managedWorkspaceWakePath(id),
       managedWorkspaceStatusPath(id),
